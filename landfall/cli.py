@@ -44,7 +44,7 @@ def compare(args):
         if one.shape != two.shape:
             print("  they cover different areas")
             continue
-        difference = np.abs(one - two)
+        difference = np.abs(one.astype(float) - two)
         print(f"  largest difference {difference.max():g}, average {difference.mean():g}")
 
 

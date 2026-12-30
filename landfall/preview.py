@@ -30,7 +30,9 @@ def of_tileset(manifest, sea=0.0):
     picture = np.where(depth > 0, np.array(SHALLOW) + (np.array(DEEP) - SHALLOW) * (1 - np.exp(-depth / 25)), picture)
     if "roads" in channels:
         road, _ = tileset.read(manifest, "roads")
-        picture[road * roads.RANGE < roads.EDGE] = (215, 70, 35)
+        road = road[::roads.FINENESS, ::roads.FINENESS]
+        picture[road[..., 0] < 128] = (150, 110, 60)
+        picture[(road[..., 0] < 128) & (road[..., 1] > 127)] = (215, 70, 35)
     return Image.fromarray(picture.astype(np.uint8))
 
 

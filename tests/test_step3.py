@@ -29,7 +29,7 @@ DRY = np.zeros((N, N), bool)
 
 
 def shaped(land, found=Features([], [], [], []), ocean=DRY, known=NOTHING, **more):
-    return pipeline.shape_land(region(**more), land, ocean, known, found, lambda *_: None)
+    return pipeline.shape_land(region(**more), land, ocean, known, found, say=lambda *_: None)[:2]
 
 
 def test_sea_gets_deeper_and_the_coast_stays():

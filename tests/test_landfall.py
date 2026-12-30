@@ -55,24 +55,36 @@ def test_missing_data_is_named(tmp_path):
         heights.build(region(), tmp_path)
 
 
+def straight(points, width, **more):
+    points = np.array(points, float)
+    return roads.Course(roads.Road(list(range(len(points))), points, width, **more), points, np.zeros(len(points)))
+
+
+def metres(value):
+    return value[..., 0] / 255 * 2 * roads.RANGE - roads.RANGE
+
+
 def test_road_is_as_wide_as_it_is():
-    road = roads.Road(np.array([[100.0, 0.0], [100.0, 1024.0]]), 8.0)
-    value = roads.build((257, 257), [road])
-    x = (np.arange(257) + 0.5) * TEXEL
-    expected = np.clip((np.abs(x - 100) - 4.0 + roads.EDGE) / roads.RANGE, 0, 1)
-    assert np.allclose(value[128], expected, atol=1e-5)
-    painted = x[value[128] * roads.RANGE < roads.EDGE]
-    assert painted.min() > 96 and painted.max() < 104
+    value = roads.build((257, 257), [straight([[102.0, 0.0], [102.0, 1024.0]], 8.0)])
+    x = np.arange(513) * TEXEL / roads.FINENESS  # In the tile, whose corner is the middle of the first texel
+    assert np.allclose(metres(value)[128], np.clip(np.abs(x - 100) - 4.0, -8, 8), atol=0.04)
+    assert (value[128, 46:54, 1] == 255).all()
+
+
+def test_narrow_path_has_no_gaps():
+    value = roads.build((257, 257), [straight([[10.0, 13.0], [900.0, 431.0]], roads.NARROWEST, paved=False)])
+    on = metres(value) < 0.05
+    assert all(on[:, i].any() for i in range(10, 440)) and not value[..., 1].any()
 
 
 def test_road_reaches_over_the_edge_of_a_tile(tmp_path):
     recipe = region()
-    road = roads.Road(np.array([[RESOLUTION * TEXEL - 6.0, 0.0], [RESOLUTION * TEXEL - 6.0, 2048.0]]), 7.0)
-    field = roads.build(recipe.shape, [road])
+    edge = RESOLUTION * TEXEL
+    field = roads.build(recipe.shape, [straight([[edge - 6.0, 0.0], [edge - 6.0, 2048.0]], 7.0)])
     folder = tileset.write(recipe, {"height": np.zeros(recipe.shape, np.float32), "roads": field}, tmp_path)
     back, seam = tileset.read(tileset.manifest_path(folder), "roads")
-    assert seam == 0 and np.abs(back - field).max() <= 0.5 / tileset.STEPS["roads"]
-    assert back[100, RESOLUTION + 1] < 1  # The tile to the east knows of a road that never enters it
+    assert seam == 0 and np.array_equal(back, field)
+    assert back[100, RESOLUTION * roads.FINENESS + 1, 0] < 255  # The tile to the east knows of a road that never enters it
 
 
 @pytest.mark.parametrize("tags, width", [
@@ -82,7 +94,7 @@ def test_road_reaches_over_the_edge_of_a_tile(tmp_path):
     ({"highway": "tertiary", "width": "9.5 m", "lanes": "2"}, 9.5),
     ({"highway": "motorway", "tunnel": "yes"}, None),
     ({"highway": "residential", "tunnel": "no"}, 7.0),
-    ({"highway": "footway"}, None),
+    ({"highway": "corridor"}, None),
 ])
 def test_width_of_roads(tags, width):
     assert roads.width_of(tags) == width
@@ -91,7 +103,7 @@ def test_width_of_roads(tags, width):
 def test_writing_leaves_no_mess(tmp_path):
     recipe = region(rows=(3, 3), cols=(5, 6))
     land = np.zeros(recipe.shape, np.float32)
-    tileset.write(recipe, {"height": land, "roads": land}, tmp_path)
+    tileset.write(recipe, {"height": land, "roads": roads.build(recipe.shape, [])}, tmp_path)
     tileset.write(recipe, {"height": land}, tmp_path)  # The roads of before must not stay
     names = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
     assert names == ["Test/test_manifest.json", "Test/tiles/Test/tile_3_5.bin", "Test/tiles/Test/tile_3_6.bin"]
