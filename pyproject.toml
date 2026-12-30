@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Turns open map data into terrain tiles for Initial Conditions"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy", "rasterio", "osmium>=4", "pillow"]
+dependencies = ["numpy", "scipy", "rasterio", "osmium>=4", "pillow"]
 
 [project.scripts]
 landfall = "landfall.cli:main"

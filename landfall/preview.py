@@ -10,6 +10,7 @@ from rasterio.enums import Resampling
 from . import recipe as recipes, roads, tileset
 
 SEA = 45, 85, 140
+SHALLOW, DEEP = (120, 175, 200), (15, 40, 90)
 
 
 def relief(land, east_step, south_step):
@@ -18,11 +19,16 @@ def relief(land, east_step, south_step):
     return np.clip(150 - 220 * (south + east), 20, 245)[..., None].repeat(3, 2)
 
 
-def of_tileset(manifest, sea=4.5):
+def of_tileset(manifest, sea=0.0):
     land, _ = tileset.read(manifest, "height")
     picture = relief(land, recipes.TEXEL, recipes.TEXEL)
-    picture[land < sea] = SEA
-    if "roads" in json.loads(manifest.read_text())["channels"]:
+    channels = json.loads(manifest.read_text())["channels"]
+    surface = np.full(land.shape, sea, np.float32)
+    if "water" in channels:
+        surface = np.maximum(surface, tileset.read(manifest, "water")[0])
+    depth = np.maximum(surface - land, 0)[..., None]
+    picture = np.where(depth > 0, np.array(SHALLOW) + (np.array(DEEP) - SHALLOW) * (1 - np.exp(-depth / 25)), picture)
+    if "roads" in channels:
         road, _ = tileset.read(manifest, "roads")
         picture[road * roads.RANGE < roads.EDGE] = (215, 70, 35)
     return Image.fromarray(picture.astype(np.uint8))

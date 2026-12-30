@@ -18,3 +18,8 @@ cols = [10, 30]
 
 [roads]
 width_scale = 1.0     # 1 draws roads as wide as they are
+
+[land]
+lakes_and_rivers = true
+remove_buildings = true
+landmarks = ["Confederation Building (West Block)"]

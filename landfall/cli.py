@@ -83,7 +83,7 @@ def main():
     command = commands.add_parser("preview", help="draw a tileset from above")
     command.add_argument("tiles", help="manifest, or a folder with one")
     command.add_argument("picture", help="such as out/stjohns.png")
-    command.add_argument("--sea", type=float, default=4.5, help="metres; 4.5 in the game")
+    command.add_argument("--sea", type=float, default=0.0, help="its height in metres")
     command.set_defaults(run=preview)
 
     args = parser.parse_args()

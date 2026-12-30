@@ -40,7 +40,7 @@ def answers(monkeypatch, **bodies):
             if part in request.full_url:
                 if isinstance(body, Exception):
                     raise body
-                return body if isinstance(body, Answer) else Answer(body)
+                return body if isinstance(body, Answer) else Answer(body() if callable(body) else body)
         raise urllib.error.HTTPError(request.full_url, 404, "no", {}, None)
     monkeypatch.setattr(sources.urllib.request, "urlopen", urlopen)
     return asked
@@ -97,11 +97,12 @@ def test_broken_osm_is_not_kept(tmp_path, monkeypatch, body):
 
 
 def test_heights_know_the_sea(tmp_path, monkeypatch):
-    asked = answers(monkeypatch, tileList=b"Copernicus_DSM_COG_10_N46_00_E011_00_DEM\r\n", N46_00_E011=b"land")
+    asked = answers(monkeypatch, tileList=b"Copernicus_DSM_COG_10_N46_00_E011_00_DEM\r\n", N46_00_E011=lambda: b"land")
     at_edge = Recipe("Test", Frame(46.5, 10.99, 46.49), (0, 1), (0, 1))
     assert sources.fetch_heights(at_edge, tmp_path) == {(46, 10)}
     assert (tmp_path / "dem" / heights.cell_name(46, 11)).read_bytes() == b"land"
-    assert len(asked) == 2
+    assert (tmp_path / "dem" / heights.cell_name(46, 11, "WBM")).exists()
+    assert len(asked) == 3
 
 
 def test_withheld_land_is_not_sea(tmp_path, monkeypatch):

@@ -15,15 +15,15 @@ PER_DEGREE = 3600   # Pixels from north to south in one degree
 MARGIN = 8          # Pixels around the region that the resampling may look at
 
 
-def cell_name(lat, lon):
-    """The Copernicus file of the degree with this south-west corner."""
+def cell_name(lat, lon, layer="DEM"):
+    """The Copernicus file of the degree with this south-west corner. The layer WBM tells what is water."""
     return (f"Copernicus_DSM_COG_10_{'N' if lat >= 0 else 'S'}{abs(lat):02d}_00_"
-            f"{'E' if lon >= 0 else 'W'}{abs(lon):03d}_00_DEM.tif")
+            f"{'E' if lon >= 0 else 'W'}{abs(lon):03d}_00_{layer}.tif")
 
 
 def cells(recipe):
     """South-west corners of the degrees that the region touches."""
-    east, south = recipe.corner
+    east, south = recipe.grid
     rows, cols = recipe.shape
     north, west = recipe.frame.to_degrees(east, south)
     bottom, right = recipe.frame.to_degrees(east + cols * TEXEL, south + rows * TEXEL)
@@ -42,13 +42,26 @@ def wider(land, width):
     return land[:, left] * (1 - part) + land[:, left + 1] * part
 
 
+OCEAN = 1  # In the layer WBM. 2 is a lake and 3 a river
+
+
 def build(recipe, folder, sea=frozenset()):
-    """Metres above the sea for every texel of the region, as one array. Texels are measured at their middle.
+    """Metres above the sea for every texel of the region, as one array. Texels are measured at their middle."""
+    return np.maximum(sample(recipe, folder, sea), 0.0)
+
+
+def ocean(recipe, folder, sea=frozenset()):
+    """Which texels are the sea."""
+    return sample(recipe, folder, sea, "WBM", lambda kind: kind == OCEAN, 1.0) > 0.5
+
+
+def sample(recipe, folder, sea, layer="DEM", meaning=lambda land: land, at_sea=0.0):
+    """One of Copernicus's layers at every texel.
 
     `sea` are the degrees that Copernicus leaves out because there is no land in them.
     """
     needed = cells(recipe)
-    missing = [cell_name(*c) for c in needed if c not in sea and not (folder / cell_name(*c)).exists()]
+    missing = [cell_name(*c, layer) for c in needed if c not in sea and not (folder / cell_name(*c, layer)).exists()]
     if missing:
         raise FileNotFoundError(f"Not in {folder}: {', '.join(missing)}")
     land = {}
@@ -57,16 +70,16 @@ def build(recipe, folder, sea=frozenset()):
     for lat, lon in needed:
         if (lat, lon) in sea:
             continue
-        with rasterio.open(folder / cell_name(lat, lon)) as src:
+        with rasterio.open(folder / cell_name(lat, lon, layer)) as src:
             if transform is None or src.width > width:
                 width, height, crs = src.width, src.height, src.crs
                 transform = from_origin(src.bounds.left - (lon - left), src.bounds.top + (top - lat), *src.res)
-            land[lat, lon] = src.read(1)
+            land[lat, lon] = meaning(src.read(1)).astype(np.float32)
     if not land:
         raise ValueError("There is only sea in this region")
 
     down, across = top - min(lat for lat, _ in needed) + 1, max(lon for _, lon in needed) - left + 1
-    mosaic = np.zeros((down * height, across * width), np.float32)
+    mosaic = np.full((down * height, across * width), at_sea, np.float32)
     for (lat, lon), part in land.items():
         y, x = (top - lat) * height, (lon - left) * width
         mosaic[y:y + height, x:x + width] = wider(part, width)
@@ -74,7 +87,7 @@ def build(recipe, folder, sea=frozenset()):
     transform = transform * rasterio.Affine.translation(-MARGIN, -MARGIN)
 
     # Where the region is among the pixels
-    east, south = recipe.corner
+    east, south = recipe.grid
     rows, cols = recipe.shape
     lat, lon = recipe.frame.to_degrees(east, south)
     end_lat, end_lon = recipe.frame.to_degrees(east + cols * TEXEL, south + rows * TEXEL)
@@ -89,6 +102,5 @@ def build(recipe, folder, sea=frozenset()):
         with memory.open(**profile) as dst:
             dst.write(part, 1)
         with memory.open() as src:
-            result = src.read(1, window=Window(x - x0, y - y0, end_x - x, end_y - y),
-                              out_shape=(rows, cols), resampling=Resampling.cubic_spline)
-    return np.maximum(result.astype(np.float32), 0.0)
+            return src.read(1, window=Window(x - x0, y - y0, end_x - x, end_y - y),
+                            out_shape=(rows, cols), resampling=Resampling.cubic_spline)

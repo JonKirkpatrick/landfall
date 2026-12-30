@@ -27,7 +27,7 @@ KINDS = {
 
 @dataclass(frozen=True)
 class Road:
-    points: np.ndarray  # Metres east and south of the region's corner, one row each
+    points: np.ndarray  # Metres east and south of the first texel's corner, one row each
     width: float
 
 
@@ -48,7 +48,7 @@ def width_of(tags):
 
 def read(recipe, path):
     """The roads in and near the region."""
-    corner = np.array(recipe.corner)
+    corner = np.array(recipe.grid)
     size = np.array(recipe.shape[::-1]) * TEXEL
     roads = []
     ways = osmium.FileProcessor(str(path)).with_locations().with_filter(osmium.filter.KeyFilter("highway"))

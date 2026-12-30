@@ -1,5 +1,6 @@
 """What to build: a region file, and where its land lies on the globe."""
 
+import json
 import math
 import re
 import tomllib
@@ -10,6 +11,8 @@ TEXEL = 4.0        # Metres. These four must agree with src/core/WorldCoordinate
 RESOLUTION = 256   # Texels along a tile
 APRON = 1          # Texels repeated from the next tile
 TILE = TEXEL * RESOLUTION
+
+SEA = 0.0          # Metres. Heights are measured from the sea, here and in the game
 
 METRES_PER_DEGREE = 111320.0
 
@@ -59,6 +62,9 @@ class Recipe:
     cols: tuple[int, int]
     osm: str | None = None   # An extract to use instead of downloading one
     width_scale: float = 1.0
+    inland: bool = True      # Whether lakes and rivers get a bed
+    buildings: bool = True   # Whether buildings are taken out of the heights
+    landmarks: tuple[str, ...] = ()  # Names of buildings to level the ground for, besides the well-known ones
 
     def __post_init__(self):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,39}", self.name):
@@ -78,6 +84,12 @@ class Recipe:
         return self.cols[0] * TILE, self.rows[0] * TILE
 
     @property
+    def grid(self):
+        """The corner of the first texel. The game takes a height to be that of the texel's middle, and has
+        the first one at the corner of the tile."""
+        return tuple(at - TEXEL / 2 for at in self.corner)
+
+    @property
     def outline(self):
         """North, west, south and east, in degrees."""
         east, south = self.corner
@@ -87,7 +99,12 @@ class Recipe:
 
 def load(path):
     data = tomllib.loads(Path(path).read_text())
-    roads = data.get("roads", {})
+    roads, land = (data.get(k, {}) for k in ("roads", "land"))
+    known = {"": {"name", "frame", "tiles", "roads", "land"}, "tiles": {"rows", "cols"},
+             "roads": {"osm", "width_scale"}, "land": {"lakes_and_rivers", "remove_buildings", "landmarks"}}
+    for part, keys in known.items():
+        if strange := set(data.get(part, {}) if part else data) - keys:
+            raise ValueError(f"{path}: not known{f' under [{part}]' if part else ''}: {', '.join(sorted(strange))}")
     return Recipe(
         name=data["name"],
         frame=Frame(**data["frame"]),
@@ -95,6 +112,9 @@ def load(path):
         cols=tuple(data["tiles"]["cols"]),
         osm=roads.get("osm"),
         width_scale=roads.get("width_scale", 1.0),
+        inland=land.get("lakes_and_rivers", True),
+        buildings=land.get("remove_buildings", True),
+        landmarks=tuple(land.get("landmarks", ())),
     )
 
 
@@ -117,6 +137,11 @@ cols = {list(recipe.cols)}
 
 [roads]
 width_scale = {recipe.width_scale}     # 1 draws roads as wide as they are
+
+[land]
+lakes_and_rivers = {str(recipe.inland).lower()}
+remove_buildings = {str(recipe.buildings).lower()}
+landmarks = {json.dumps(list(recipe.landmarks), ensure_ascii=False)}          # More buildings to level the ground for, by their name in OpenStreetMap
 """
     try:
         with open(path, "x") as file:

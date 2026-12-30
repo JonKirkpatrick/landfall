@@ -15,8 +15,10 @@ CREDITS = {
     "height": "Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH "
               "2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
     "roads": "© OpenStreetMap contributors, available under the Open Database License",
+    "water": "Depth of the sea from NOAA National Centers for Environmental Information",
 }
-PREFIX = {"height": "tile", "roads": "road"}
+STEPS = {"height": 256, "roads": 1024, "water": 256}  # In a metre, or in the whole range of a road's value
+PREFIX = {"height": "tile", "roads": "road", "water": "water"}
 
 
 def manifest_path(folder, name=None):
@@ -42,7 +44,8 @@ def write(recipe, channels, out):
         for channel, field in channels.items():
             if field.shape != recipe.shape or not np.isfinite(field).all():
                 raise ValueError(f"Something is wrong with the {channel}")
-            field = field.astype("<f4")
+            # What is finer means nothing, and takes twice the space in git
+            field = (np.round(field * STEPS[channel]) / STEPS[channel]).astype("<f4")
             for r, row in enumerate(range(recipe.rows[0], recipe.rows[1] + 1)):
                 for c, col in enumerate(range(recipe.cols[0], recipe.cols[1] + 1)):
                     y, x = r * RESOLUTION, c * RESOLUTION

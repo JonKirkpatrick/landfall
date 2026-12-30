@@ -13,12 +13,15 @@ from .heights import cell_name, cells
 from .recipe import TEXEL
 
 COPERNICUS = "https://copernicus-dem-30m.s3.amazonaws.com"
+NOAA = "https://gis.ngdc.noaa.gov/arcgis/rest/services/DEM_mosaics/DEM_global_mosaic/ImageServer/exportImage"
 OVERPASS = "https://overpass-api.de/api/interpreter"
 AGENT = {"User-Agent": "landfall/0.1 (terrain tile maker)"}
 TIMEOUT = 60              # Seconds without a sign of life
 OVERPASS_SECONDS = 180
 LARGEST_FOR_OVERPASS = 65  # Kilometres along a side. It is a shared service, for small areas.
 AROUND = 200.0            # Metres of OpenStreetMap beyond the edges of the region
+DEPTH_AROUND = 2000.0     # And of depths
+DEPTH_STEP = 100.0        # Metres between depths. They are only known every 450 m in most places
 
 # Copernicus leaves some land out of its public data, around Armenia and Azerbaijan. Whatever is missing between
 # these degrees is therefore not taken for sea: latitudes and longitudes, both ends included.
@@ -95,7 +98,9 @@ def available_cells(cache):
 
 def fetch_heights(recipe, cache, say=nothing, progress=nothing):
     """Gets the degrees the region needs, and returns those that are sea."""
-    absent = [cell for cell in cells(recipe) if not (cache / "dem" / cell_name(*cell)).exists()]
+    layers = {"DEM": "", "WBM": "AUXFILES/"}
+    absent = [cell for cell in cells(recipe)
+              if not all((cache / "dem" / cell_name(*cell, layer)).exists() for layer in layers)]
     if not absent:
         return set()
     there = available_cells(cache)
@@ -107,16 +112,19 @@ def fetch_heights(recipe, cache, say=nothing, progress=nothing):
         if cell in there:
             name = cell_name(*cell)
             say(f"Downloading height for {name[22:25]} {name[29:33]}")
-            save(f"{COPERNICUS}/{name[:-4]}/{name}", cache / "dem" / name, name, progress)
+            for layer, folder in layers.items():
+                file = cell_name(*cell, layer)
+                if not (cache / "dem" / file).exists():
+                    save(f"{COPERNICUS}/{name[:-4]}/{folder}{file}", cache / "dem" / file, file, progress)
     return {cell for cell in absent if cell not in there}
 
 
-def osm_box(recipe):
-    """South, west, north and east of the OpenStreetMap data, in degrees."""
+def box(recipe, around):
+    """South, west, north and east of the region and what is around it, in degrees."""
     east, south = recipe.corner
     rows, cols = recipe.shape
-    north, west = recipe.frame.to_degrees(east - AROUND, south - AROUND)
-    bottom, right = recipe.frame.to_degrees(east + cols * TEXEL + AROUND, south + rows * TEXEL + AROUND)
+    north, west = recipe.frame.to_degrees(east - around, south - around)
+    bottom, right = recipe.frame.to_degrees(east + cols * TEXEL + around, south + rows * TEXEL + around)
     return tuple(round(v, 6) for v in (bottom, west, north, right))
 
 
@@ -124,7 +132,7 @@ def osm_path(recipe, cache):
     """An extract that the recipe names, or one that is only for this region, however its edges may change."""
     if recipe.osm:
         return cache / "osm" / f"{recipe.osm}.osm.pbf"
-    key = zlib.crc32(json.dumps([osm_box(recipe), WANTED]).encode())
+    key = zlib.crc32(json.dumps([box(recipe, AROUND), WANTED]).encode())
     return cache / "osm" / f"{recipe.name.lower()}-{key:08x}.osm.pbf"
 
 
@@ -159,8 +167,31 @@ def fetch_osm(recipe, cache, say=nothing, progress=nothing):
                          f"https://download.geofabrik.de, put it in {path.parent} as <name>.osm.pbf, and add "
                          'osm = "<name>" under [roads] in the region file.')
     say("Asking OpenStreetMap for roads, water and buildings")
-    box = ",".join(map(str, osm_box(recipe)))
-    query = f"[out:xml][timeout:{OVERPASS_SECONDS}][bbox:{box}];({WANTED});(._;>;);out;"
+    edges = ",".join(map(str, box(recipe, AROUND)))
+    query = f"[out:xml][timeout:{OVERPASS_SECONDS}][bbox:{edges}];({WANTED});(._;>;);out;"
     save(OVERPASS, path, "OpenStreetMap", progress, urllib.parse.urlencode({"data": query}).encode(),
          {"Accept-Encoding": "gzip"}, pack)
+    return path
+
+
+def is_picture(partial, path):
+    """The service answers with a page when something is wrong."""
+    with open(partial, "rb") as file:
+        if file.read(4) not in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+            raise Unavailable("NOAA: it did not send depths. Try again in a few minutes")
+    partial.replace(path)
+
+
+def fetch_depths(recipe, cache, say=nothing, progress=nothing):
+    """A coarse map of the sea's bed, in metres above the sea, from NOAA's mosaic of what is known."""
+    south, west, north, east = edges = box(recipe, DEPTH_AROUND)
+    path = cache / "depth" / f"{recipe.name.lower()}-{zlib.crc32(json.dumps(edges).encode()):08x}.tif"
+    if path.exists():
+        return path
+    say("Asking NOAA for the depth of the sea")
+    tall, wide = (n * TEXEL + 2 * DEPTH_AROUND for n in recipe.shape)
+    query = {"bbox": f"{west},{south},{east},{north}", "bboxSR": 4326, "imageSR": 4326, "format": "tiff",
+             "size": f"{round(wide / DEPTH_STEP)},{round(tall / DEPTH_STEP)}", "pixelType": "F32",
+             "interpolation": "RSP_BilinearInterpolation", "f": "image"}
+    save(f"{NOAA}?{urllib.parse.urlencode(query)}", path, "NOAA", progress, finish=is_picture)
     return path

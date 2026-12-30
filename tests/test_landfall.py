@@ -71,7 +71,7 @@ def test_road_reaches_over_the_edge_of_a_tile(tmp_path):
     field = roads.build(recipe.shape, [road])
     folder = tileset.write(recipe, {"height": np.zeros(recipe.shape, np.float32), "roads": field}, tmp_path)
     back, seam = tileset.read(tileset.manifest_path(folder), "roads")
-    assert seam == 0 and np.array_equal(back, field)
+    assert seam == 0 and np.abs(back - field).max() <= 0.5 / tileset.STEPS["roads"]
     assert back[100, RESOLUTION + 1] < 1  # The tile to the east knows of a road that never enters it
 
 
