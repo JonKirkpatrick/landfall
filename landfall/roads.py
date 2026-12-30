@@ -1,5 +1,6 @@
 """Roads from OpenStreetMap: how high they lie, the ground along them, and the tiles the game draws them from."""
 
+from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,7 +13,7 @@ from . import features
 from .recipe import TEXEL
 from .water import NONE, at
 
-# The tiles. All of this must match kRoad... in the game's WorldCoordinates.hpp and roadAt in common/terrain.glsl
+# The tiles. All of this must match the game's Roads.h and common/roads.glsl
 FINENESS = 2       # Texels along each side of a texel of height
 RANGE = 8.0        # Metres from the edge of a road, inwards and outwards, that fit in a byte
 
@@ -40,6 +41,14 @@ LEVEL = 4.0        # Metres to each side of the middle that are level at least: 
 BANK = 0.4         # Metres that a bank rises or falls per metre, at first
 BANK_BEND = 0.03   # How much more with every metre from there
 BANK_REACH = 24.0
+ROOM = 5.5         # Metres from a road up to the deck of a bridge over it. The deck itself takes 1 of them
+BRIDGE_EVEN = 8.0  # As above, for the bridges of paths
+AROUND = 15.0      # Metres beside a bridge where Copernicus saw the bridge instead of the road below it
+DECK = 1.0         # Metres that the ground stays below the top of a bridge, and more further from its ends, up to
+BELOW = 2.5        # so much for one that carries cars, and
+BELOW_PATH = 0.8   # so much for one that carries a path
+WIDE = 4.0         # Metres from which it carries cars
+FIRM = 5.0         # Metres from its ends where the ground reaches up to it
 CULVERT = 25.0     # Metres. A bridge up to so long, with no road below it, becomes a bank with the water led through
 
 
@@ -52,6 +61,7 @@ class Road:
     even: float = 0.0   # Metres over which its height is evened out
     bridge: bool = False
     name: str = ""
+    layer: int = 0      # Which one is on top where two cross
 
 
 def width_of(tags):
@@ -94,8 +104,16 @@ def read(recipe, path):
         points = np.array([recipe.frame.to_metres(n.lat, n.lon) for n in nodes]) - corner
         if (points.max(0) > -BANK_REACH).all() and (points.min(0) < size + BANK_REACH).all():
             roads.append(Road([n.ref for n in nodes], points, width * recipe.width_scale, is_paved(tags),
-                              KINDS[tags["highway"]][2], tags.get("bridge", "no") != "no", tags.get("name", "")))
+                              KINDS[tags["highway"]][2], tags.get("bridge", "no") != "no", tags.get("name", ""),
+                              layer_of(tags)))
     return roads
+
+
+def layer_of(tags):
+    try:
+        return int(tags["layer"])
+    except (KeyError, ValueError):
+        return int(tags.get("bridge", "no") != "no")
 
 
 @dataclass(frozen=True)
@@ -106,10 +124,38 @@ class Course:
     heights: np.ndarray
 
 
+def crossings(roads, chains, places):
+    """Where a bridge passes over another road: which two, and for either the points before and after, and the share of
+    the way between them."""
+    first = np.concatenate([c[:-1] for c in chains])
+    last = np.concatenate([c[1:] for c in chains])
+    owner = np.repeat(np.arange(len(chains)), [len(c) - 1 for c in chains])
+    layer = np.array([r.layer for r in roads])[owner]
+    start, way = places[first], places[last] - places[first]
+    low, high = np.minimum(start, start + way), np.maximum(start, start + way)
+    found = []
+    for n, road in enumerate(roads):
+        if not road.bridge:
+            continue
+        for k in np.flatnonzero(owner == n):
+            near = np.flatnonzero((low <= high[k]).all(1) & (high >= low[k]).all(1) & (layer < road.layer))
+            gap = start[near] - start[k]
+            turn = way[k, 0] * way[near, 1] - way[k, 1] * way[near, 0]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = (gap[:, 0] * way[near, 1] - gap[:, 1] * way[near, 0]) / turn
+                u = (gap[:, 0] * way[k, 1] - gap[:, 1] * way[k, 0]) / turn
+            for i in np.flatnonzero((t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)):
+                other = near[i]
+                if not {first[k], last[k]} & {first[other], last[other]}:
+                    found.append((n, owner[other], first[k], last[k], t[i], first[other], last[other], u[i]))
+    return found
+
+
 def courses(roads, ground):
     """How high each road lies: near the ground, but even, and the same for all that meet in a point.
 
-    `ground` gives the height of the land at points. Bridges take no notice of it, only of what they join."""
+    `ground` gives the height of the land at points. Bridges take no notice of it, only of what they join and of the
+    roads below them, which both give way until there is room."""
     places, index, chains = [], {}, []
 
     def point(key, place):
@@ -129,20 +175,27 @@ def courses(roads, ground):
         return []
     places = np.array(places)
     land = ground(places)
+    over = [c for c in crossings(roads, chains, places) if roads[c[1]].even]
 
     # The least squares of: how far it is from the ground, and how much its slope changes
     weight = np.zeros(len(places))
     first, middle, last, even = [], [], [], []
-    ends = {}
+    ends, held = {}, []
+    uses = Counter(place for chain in chains for place in chain[[0, -1]])
     for road, chain in zip(roads, chains):
-        if not road.even:
+        evened = road.even or road.bridge * BRIDGE_EVEN
+        if not evened:
             continue
         lengths = np.hypot(*np.diff(places[chain], axis=0).T)
         if not road.bridge:
             np.add.at(weight, chain[:-1], lengths / 2)
             np.add.at(weight, chain[1:], lengths / 2)
         first.append(chain[:-2]), middle.append(chain[1:-1]), last.append(chain[2:])
-        even.append(np.full(max(len(chain) - 2, 0), max(road.even, 1.0)))
+        even.append(np.full(max(len(chain) - 2, 0), max(evened, 1.0)))
+        if road.bridge:  # A path goes on along the ground, and so does whoever leaves a bridge that ends nowhere
+            held += [end for end in chain[[0, -1]] if not road.even or uses[end] == 1]
+        if not road.even:
+            continue
         ends.setdefault(chain[0], []).append((chain[1], road.even))
         ends.setdefault(chain[-1], []).append((chain[-2], road.even))
     for here, meeting in ends.items():
@@ -155,10 +208,29 @@ def courses(roads, ground):
     row = np.arange(len(a))
     bend = csr_matrix((np.concatenate([strength / before, -strength / before - strength / after, strength / after]),
                        (np.concatenate([row, row, row]), np.concatenate([a, b, c]))), (len(a), len(places)))
+    for upper, lower, *_, a, b, u in over:  # What was measured there is the bridge
+        chain = chains[lower]
+        middle_of = places[a] + (places[b] - places[a]) * u
+        weight[chain[np.hypot(*(places[chain] - middle_of).T) < roads[upper].width / 2 + AROUND]] = 0
+    weight[held] = np.maximum(weight[held], STEP)
     weight = np.maximum(weight, 1e-4)  # Paths have no other: they are as high as the ground, or the road they join
     system = bend.T @ bend + csr_matrix((weight, (np.arange(len(places)),) * 2), (len(places),) * 2)
-    height = splu(system.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
-                  options={"SymmetricMode": True}).solve(weight * land)
+
+    # A few times, because what makes room in one place may take it in another
+    tight, height = np.zeros(len(over), bool), None
+    for _ in range(5):
+        rows = [over[i] for i in np.flatnonzero(tight)]
+        where = np.array([[a, b, c, d] for _, _, a, b, _, c, d, _ in rows], int).reshape(-1, 4)
+        share = np.array([[1 - t, t, u - 1, -u] for _, _, _, _, t, _, _, u in rows]).reshape(-1, 4)
+        apart = csr_matrix((share.ravel(), (np.repeat(np.arange(len(rows)), 4), where.ravel())), (len(rows), len(places)))
+        strict = 1000.0
+        height = splu((system + strict * apart.T @ apart).tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
+                      options={"SymmetricMode": True}).solve(weight * land + strict * ROOM * apart.T @ np.ones(len(rows)))
+        room = np.array([(1 - t) * height[a] + t * height[b] - (1 - u) * height[c] - u * height[d]
+                         for _, _, a, b, t, c, d, u in over])
+        if not ((room < ROOM - 0.1) & ~tight).any():
+            break
+        tight |= room < ROOM - 0.1
     return [Course(road, places[chain], height[chain]) for road, chain in zip(roads, chains)]
 
 
@@ -192,13 +264,14 @@ def split(found, shape):
     return ground, bridges
 
 
-def grade(land, surface, wet, lakes, found):
+def grade(land, surface, wet, lakes, found, bridges=()):
     """Levels the ground across roads, with banks beside them. Streams go through below them.
 
-    `surface` is the height of the water, `wet` the sea and `lakes` what else must not be filled in."""
+    `surface` is the height of the water, `wet` the sea and `lakes` what else must not be filled in. Where there is
+    too little room below a bridge, the ground is dug away."""
     pieces, painted = paint([c for c in found if c.road.even > 0], land.shape)
     if not (painted >= 0).any():
-        return land, surface
+        return dig(land, surface, wet, np.zeros(land.shape, bool), found, bridges), surface
     away, nearest = distance_transform_edt(painted < 0, return_indices=True)
     close = away * TEXEL < BANK_REACH + pieces[:, 6].max() + SHOULDER + TEXEL
     rows, cols = np.nonzero(close)
@@ -217,7 +290,60 @@ def grade(land, surface, wet, lakes, found):
     land, surface = land.copy(), surface.copy()
     land[close] = np.where(change, banked, ground).astype(np.float32)
     surface[close] = np.where(change, NONE, water)
-    return land, surface
+    level = np.zeros(land.shape, bool)
+    level[close] = away <= 0
+    return dig(land, surface, wet, level, found, bridges), surface
+
+
+def dig(land, surface, wet, level, found, bridges):
+    """Lowers the ground below bridges, and beside them as steep as a bank. Not where a road is `level`."""
+    land = land.copy()
+    # An end hangs in the air if only another bridge goes on from there
+    ground = {tuple(p) for c in found for p in c.points.round(1)}
+    met = Counter(p for c in bridges for p in {tuple(p) for p in c.points.round(1)})
+    for course in sorted(bridges, key=lambda c: -c.road.width):
+        points, half = course.points, course.road.width / 2
+        on_land = [p in ground or met[p] == 1 for p in (tuple(end.round(1)) for end in points[[0, -1]])]
+        if not course.road.even:
+            settle(course, land, level, on_land)
+        lengths = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))])
+        low = np.maximum(np.floor((points.min(0) - half - BANK_REACH) / TEXEL).astype(int), 0)
+        high = np.minimum(np.ceil((points.max(0) + half + BANK_REACH) / TEXEL).astype(int), land.shape[::-1])
+        if (low >= high).any():
+            continue
+        window = slice(low[1], high[1]), slice(low[0], high[0])
+        x, y = np.meshgrid(*((np.arange(a, b) + 0.5) * TEXEL for a, b in zip(low, high)))
+        away, deck, along = np.full(x.shape, np.inf), np.zeros(x.shape), np.zeros(x.shape)
+        for k, ((a, b), (c, d)) in enumerate(zip(points[:-1], points[1:])):
+            dx, dy = c - a, d - b
+            t = np.clip(((x - a) * dx + (y - b) * dy) / max(dx * dx + dy * dy, 1e-6), 0, 1)
+            gap = np.hypot(x - a - t * dx, y - b - t * dy)
+            closer = gap < away
+            away[closer] = gap[closer]
+            deck[closer] = (course.heights[k] + t * (course.heights[k + 1] - course.heights[k]))[closer]
+            along[closer] = (lengths[k] + t * (lengths[k + 1] - lengths[k]))[closer]
+        inland = np.full(x.shape, np.inf)  # Metres to the nearest end that lies on land
+        for lies, inwards in zip(on_land, (along, lengths[-1] - along)):
+            if lies:
+                inland = np.minimum(inland, inwards)
+        aside = np.maximum(away - half - SHOULDER, 0)
+        inside = np.clip(inland - FIRM, 0, BANK_REACH)
+        below = BELOW if course.road.width >= WIDE else BELOW_PATH
+        past = (inland <= 0) & (away > half)  # Beyond an end, where the road on the ground begins
+        limit = deck - np.minimum(np.where(inside > 0, DECK, 0.1) + inside * BANK, DECK + below) + aside * (BANK + BANK_BEND * aside)
+        change = (aside < BANK_REACH) & ~wet[window] & (~level[window] | (inland > 0) & (away < half + TEXEL * 0.7)) & ~past
+        change &= (surface[window] == NONE) | (limit < surface[window])
+        land[window] = np.where(change, np.minimum(land[window], limit), land[window])
+    return land.astype(np.float32)
+
+
+def settle(course, land, level, on_land):
+    """Puts the bridge of a path back on the ground, which may have been dug away since. Not if it goes over a road."""
+    x, y = np.clip(np.floor(course.points / TEXEL).astype(int), 0, np.array(land.shape[::-1]) - 1).T
+    if level[y, x][1:-1].any():
+        return
+    gaps = (course.heights - at(land)(course.points))[[0, -1]] * on_land
+    course.heights[:] -= np.linspace(*gaps, len(course.heights))
 
 
 def build(shape, found):

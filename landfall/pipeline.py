@@ -37,7 +37,7 @@ def shape_land(recipe, land, ocean, known, found, ways=(), say=print):
         surface = np.maximum(surface, more)
         lakes |= more != water.NONE
         say(f"{len(found.lakes)} lakes, {len(found.flows)} pieces of rivers and streams")
-    land, surface = roads.grade(land, surface, wet, lakes, on_ground)
+    land, surface = roads.grade(land, surface, wet, lakes, on_ground, bridges)
     surface[wet] = SEA
     if (surface[wet] <= land[wet]).any():
         raise AssertionError("Some of the sea has no depth")
@@ -48,7 +48,7 @@ def described(recipe, course):
     """A bridge for the manifest, in the game's metres."""
     points = course.points - (np.array(recipe.corner) - recipe.grid)
     return {"name": course.road.name, "width": round(course.road.width, 1), "paved": course.road.paved,
-            "points": [[round(float(v), 1) for v in (x, height, z)]
+            "points": [[round(float(v), 2) for v in (x, height, z)]
                        for (x, z), height in zip(points, course.heights)]}
 
 
@@ -62,7 +62,7 @@ def build(recipe, cache, out, say=print, progress=sources.nothing):
     land, surface, on_ground, bridges = shape_land(recipe, land, ocean, water.coarse_depths(recipe, depths),
                                                    features.read(recipe, osm), ways, say)
     say(f"Land up to {land.max():.0f} m, sea down to {max(SEA - land.min(), 0):.0f} m")
-    say(f"{len(on_ground)} roads on the ground, and {len(bridges)} bridges that are left out")
+    say(f"{len(on_ground)} roads on the ground, and {len(bridges)} bridges for the game to build")
     folder = tileset.write(recipe, {"height": land, "roads": roads.build(recipe.shape, on_ground), "water": surface}, out,
                            bridges=[described(recipe, b) for b in bridges])
     say(f"Written to {folder} after {time.time() - start:.0f} s")

@@ -19,7 +19,7 @@ def road(points, first=1, **more):
 
 def graded(land, found, surface=NO_WATER, lakes=DRY):
     ground, bridges = roads.split(roads.courses(found, water.at(land)), land.shape)
-    return *roads.grade(land, surface, DRY, lakes, ground), ground, bridges
+    return *roads.grade(land, surface, DRY, lakes, ground, bridges), ground, bridges
 
 
 def test_road_is_level_across_a_slope():
@@ -84,3 +84,41 @@ def test_driveways_and_sidewalks_are_left_out():
     assert roads.width_of({"highway": "service", "service": "driveway"}) is None
     assert roads.width_of({"highway": "footway", "footway": "sidewalk"}) is None
     assert roads.width_of({"highway": "path"}) == roads.NARROWEST
+
+
+def crossing(width=10.0, even=25.0):
+    flat = np.full((N, N), 20, np.float32)
+    flat[np.abs(EAST - 500) < 12] = 24  # The bridge itself, as Copernicus saw it
+    found = [road([[20, 500], [470, 500]], nodes=[1, 2], width=width, even=even),
+             road([[470, 500], [530, 500]], nodes=[2, 3], bridge=True, layer=1, width=width, even=even),
+             road([[530, 500], [1000, 500]], nodes=[3, 4], width=width, even=even),
+             road([[500, 20], [500, 1000]], first=10, width=10.0, even=25.0)]
+    return graded(flat, found)
+
+
+@pytest.mark.parametrize("width, even", [(10.0, 25.0), (2.4, 0.0)])
+def test_bridge_has_room_for_the_road_below(width, even):
+    land, _, ground, (bridge,) = crossing(width, even)
+    middle = np.interp(500, bridge.points[:, 0], bridge.heights)
+    below = water.at(land)(np.array([[500.0, 500.0]]))[0]
+    assert middle - below > roads.ROOM - 0.3
+    slopes = np.abs(np.diff(bridge.heights) / np.diff(bridge.points[:, 0]))
+    assert slopes.max() < (0.1 if even else 0.45)  # Those of paths have steps
+    ends = water.at(land)(bridge.points[[0, -1]])
+    assert np.abs(ends - bridge.heights[[0, -1]]).max() < (0.4 if even else 0.6)  # The game adds a ramp
+
+
+def test_ground_below_a_bridge_is_dug_away_but_not_at_its_ends():
+    bump = np.full((N, N), 20, np.float32)
+    bump[np.hypot(EAST - 500, SOUTH - 500) < 20] = 30
+    found = [road([[20, 500], [440, 500]], nodes=[1, 2]), road([[440, 500], [560, 500]], nodes=[2, 3], bridge=True, layer=1),
+             road([[560, 500], [1000, 500]], nodes=[3, 4])]
+    land, _, _, (bridge,) = graded(bump, found)
+    along = np.array([[x, 500.0] for x in range(455, 546, 5)])
+    assert (np.interp(along[:, 0], bridge.points[:, 0], bridge.heights) - water.at(land)(along)).min() > roads.DECK
+    assert np.abs(water.at(land)(bridge.points[[0, -1]]) - bridge.heights[[0, -1]]).max() < 0.3
+
+
+def test_layer_says_which_bridge_is_on_top():
+    assert roads.layer_of({"bridge": "yes"}) == 1 and roads.layer_of({"bridge": "yes", "layer": "2"}) == 2
+    assert roads.layer_of({}) == 0 and roads.layer_of({"layer": "ground"}) == 0

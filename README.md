@@ -42,7 +42,7 @@ The page is served only to this computer, and other sites open in the same brows
 3. **The sea** gets a bed. Low land runs out into it, and cliffs stay. Near the shore it falls as gently as the game's waves expect, and further out it follows the known depths. Where nothing is known, as in harbours, it goes down to 16 m.
 4. **Lakes** get a bed that is deepest far from the shore, and more so in large lakes. Their real depth is not known.
 5. **Rivers and streams** are cut into the land. Their water only ever runs down, except into a lake that is known to be higher. Where the land is more than 8 m above it, it runs underground.
-6. **Roads** are made even along their length and level across, and the land beside them runs down or up to meet them. Paths and tracks follow the land as it is. Short bridges over a stream become a bank. Longer ones, and those over another road, are left out of the land and of the tiles, and listed in the manifest.
+6. **Roads** are made even along their length and level across, and the land beside them runs down or up to meet them. Paths and tracks follow the land as it is. Short bridges over a stream become a bank. Longer ones, and those over another road, are left out of the land and of the tiles, and listed in the manifest. Where one crosses a road, both give way until there is 5.5 m between them, and the ground below a bridge is dug away where it would touch it.
 
 Heights are metres above the sea, in the tiles as in the game: the coast lies where it really is. The game's sea covers everything below 0, so land that is lower than the sea, as behind dikes, is raised to just above it.
 
@@ -66,7 +66,7 @@ The whole region is worked out as one piece and cut up at the end, so tiles alwa
 1. St. John's from a region file, with the heights the game has today and better roads. **Done.**
 2. A map of the world to pick a region on, and downloads. **Done.**
 3. Sea, lakes and rivers with a bed, and level ground under landmarks. **Done.**
-4. Roads as lines with width, surface and bridges, and ground that is graded for them. **Done**, but for the bridges: they are listed, and nothing builds them yet.
+4. Roads as lines with width, surface and bridges, and ground that is graded for them. **Done**. The bridges are listed, and the game builds them.
 
 ## Credits
 
