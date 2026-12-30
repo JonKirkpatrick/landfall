@@ -2,26 +2,36 @@
 
 import argparse
 import json
-import time
 from pathlib import Path
 
 import numpy as np
 
-from . import heights, recipe as recipes, roads, tileset
+from . import pipeline, preview as pictures, recipe as recipes, server, tileset
+
+
+class Shown:
+    """Progress on one line of the terminal."""
+
+    def __init__(self):
+        self.last = None
+
+    def __call__(self, what, done, total):
+        now = done * 10 // total if total else done // 5_000_000
+        if now != self.last:
+            self.last = now
+            print(f"  {done / 1e6:.0f} MB" + (f" of {total / 1e6:.0f}" if total else ""), flush=True)
 
 
 def build(args):
-    start = time.time()
-    recipe = recipes.load(args.recipe)
-    cache = Path(args.cache)
-    print(f"{recipe.name}: {recipe.shape[0] // recipes.RESOLUTION} by {recipe.shape[1] // recipes.RESOLUTION} tiles")
-    channels = {"height": heights.build(recipe, cache / "dem")}
-    print(f"  land from 0 to {channels['height'].max():.0f} m")
-    if recipe.osm:
-        found = roads.read(recipe, cache / "osm" / f"{recipe.osm}.osm.pbf")
-        print(f"  {len(found)} roads")
-        channels["roads"] = roads.build(recipe.shape, found)
-    print(f"  written to {tileset.write(recipe, channels, args.out)} after {time.time() - start:.0f} s")
+    pipeline.build(recipes.load(args.recipe), Path(args.cache), Path(args.out), progress=Shown())
+
+
+def fetch(args):
+    pipeline.fetch(recipes.load(args.recipe), Path(args.cache), progress=Shown())
+
+
+def show_map(args):
+    server.serve(args.regions, args.cache, args.out, args.port, not args.no_browser)
 
 
 def compare(args):
@@ -39,28 +49,31 @@ def compare(args):
 
 
 def preview(args):
-    from PIL import Image
-
     manifest = Path(args.tiles) if Path(args.tiles).is_file() else tileset.manifest_path(Path(args.tiles))
-    land, _ = tileset.read(manifest, "height")
-    south, east = np.gradient(land, recipes.TEXEL)
-    picture = np.clip(150 - 220 * (south + east), 20, 245)[..., None].repeat(3, 2)
-    picture[land < args.sea] = (45, 85, 140)
-    if "roads" in json.loads(manifest.read_text())["channels"]:
-        road, _ = tileset.read(manifest, "roads")
-        picture[road * roads.RANGE < roads.EDGE] = (215, 70, 35)
-    Image.fromarray(picture.astype(np.uint8)).save(args.picture)
+    pictures.of_tileset(manifest, args.sea).save(args.picture)
 
 
 def main():
     parser = argparse.ArgumentParser(prog="landfall", description=__doc__)
     commands = parser.add_subparsers(required=True)
 
-    command = commands.add_parser("build", help="make the tiles of a region")
+    folders = argparse.ArgumentParser(add_help=False)
+    folders.add_argument("--cache", default="cache", help="folder with the downloaded data")
+    folders.add_argument("--out", default="out", help="folder for the tilesets")
+
+    command = commands.add_parser("map", parents=[folders], help="pick a region on a map, in the browser")
+    command.add_argument("--regions", default="regions", help="folder with the region files")
+    command.add_argument("--port", type=int, default=8712)
+    command.add_argument("--no-browser", action="store_true", help="only print the address")
+    command.set_defaults(run=show_map)
+
+    command = commands.add_parser("build", parents=[folders], help="make the tiles of a region, downloading what it needs")
     command.add_argument("recipe", help="such as regions/stjohns.toml")
-    command.add_argument("--cache", default="cache", help="folder with the downloaded data")
-    command.add_argument("--out", default="out", help="folder for the tilesets")
     command.set_defaults(run=build)
+
+    command = commands.add_parser("fetch", parents=[folders], help="only download what a region needs")
+    command.add_argument("recipe")
+    command.set_defaults(run=fetch)
 
     command = commands.add_parser("compare", help="see how two tilesets differ")
     command.add_argument("first", help="manifest, or a folder with one")

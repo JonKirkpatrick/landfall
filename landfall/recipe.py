@@ -1,6 +1,7 @@
 """What to build: a region file, and where its land lies on the globe."""
 
 import math
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,14 @@ TILE = TEXEL * RESOLUTION
 METRES_PER_DEGREE = 111320.0
 
 
+def wgs84(latitude):
+    """Metres per degree to the north and to the east, on the globe as it really is: a little flat."""
+    a, e2 = 6378137.0, 0.00669437999014
+    phi = math.radians(latitude)
+    curve = 1 - e2 * math.sin(phi) ** 2
+    return math.radians(a * (1 - e2) / curve ** 1.5), math.radians(a * math.cos(phi) / math.sqrt(curve))
+
+
 @dataclass(frozen=True)
 class Frame:
     """A flat map: metres east and south of the north-west corner of tile 0, 0."""
@@ -20,16 +29,26 @@ class Frame:
     north: float
     west: float
     scale_latitude: float
+    globe: str = "wgs84"  # "round" is what the first tiles were made with
+
+    def __post_init__(self):
+        if self.globe not in ("wgs84", "round"):
+            raise ValueError(f'globe must be "wgs84" or "round", not {self.globe!r}')
 
     @property
-    def metres_per_degree_east(self):
-        return METRES_PER_DEGREE * math.cos(math.radians(self.scale_latitude))
+    def metres_per_degree(self):
+        """To the north, and to the east."""
+        if self.globe == "wgs84":
+            return wgs84(self.scale_latitude)
+        return METRES_PER_DEGREE, METRES_PER_DEGREE * math.cos(math.radians(self.scale_latitude))
 
     def to_metres(self, lat, lon):
-        return (lon - self.west) * self.metres_per_degree_east, (self.north - lat) * METRES_PER_DEGREE
+        north, east = self.metres_per_degree
+        return (lon - self.west) * east, (self.north - lat) * north
 
     def to_degrees(self, east, south):
-        return self.north - south / METRES_PER_DEGREE, self.west + east / self.metres_per_degree_east
+        per_north, per_east = self.metres_per_degree
+        return self.north - south / per_north, self.west + east / per_east
 
 
 @dataclass(frozen=True)
@@ -38,8 +57,15 @@ class Recipe:
     frame: Frame
     rows: tuple[int, int]  # First and last, both included
     cols: tuple[int, int]
-    osm: str | None = None
+    osm: str | None = None   # An extract to use instead of downloading one
     width_scale: float = 1.0
+
+    def __post_init__(self):
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,39}", self.name):
+            raise ValueError(f"The name {self.name!r} becomes a folder: use up to 40 letters and digits, and begin with a letter")
+        for what, span in ("rows", self.rows), ("cols", self.cols):
+            if len(span) != 2 or span[0] > span[1] or span[0] < 0:
+                raise ValueError(f"{what} must be the first and the last tile, not {list(span)}")
 
     @property
     def shape(self):
@@ -51,11 +77,18 @@ class Recipe:
         """Metres east and south of the frame's origin."""
         return self.cols[0] * TILE, self.rows[0] * TILE
 
+    @property
+    def outline(self):
+        """North, west, south and east, in degrees."""
+        east, south = self.corner
+        far = east + (self.cols[1] - self.cols[0] + 1) * TILE, south + (self.rows[1] - self.rows[0] + 1) * TILE
+        return *self.frame.to_degrees(east, south), *self.frame.to_degrees(*far)
+
 
 def load(path):
     data = tomllib.loads(Path(path).read_text())
     roads = data.get("roads", {})
-    recipe = Recipe(
+    return Recipe(
         name=data["name"],
         frame=Frame(**data["frame"]),
         rows=tuple(data["tiles"]["rows"]),
@@ -63,9 +96,31 @@ def load(path):
         osm=roads.get("osm"),
         width_scale=roads.get("width_scale", 1.0),
     )
-    if not recipe.name.isalnum():
-        raise ValueError(f"The name {recipe.name!r} becomes a folder: use letters and digits only")
-    for what, span in ("rows", recipe.rows), ("cols", recipe.cols):
-        if len(span) != 2 or span[0] > span[1] or span[0] < 0:
-            raise ValueError(f"{what} must be the first and the last tile, not {list(span)}")
-    return recipe
+
+
+def save_new(recipe, folder):
+    """Writes a region file for a new region. An old one is never replaced."""
+    path = Path(folder) / f"{recipe.name.lower()}.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = f"""name = "{recipe.name}"
+
+# Where tile 0, 0 has its north-west corner, and the latitude at which a degree is measured
+[frame]
+north = {recipe.frame.north}
+west = {recipe.frame.west}
+scale_latitude = {recipe.frame.scale_latitude}
+
+# The first and last tile, counted from there to the south and to the east. Each is 1024 m wide.
+[tiles]
+rows = {list(recipe.rows)}
+cols = {list(recipe.cols)}
+
+[roads]
+width_scale = {recipe.width_scale}     # 1 draws roads as wide as they are
+"""
+    try:
+        with open(path, "x") as file:
+            file.write(text)
+    except FileExistsError:
+        raise FileExistsError(f"There is already a region called {recipe.name}: {path}") from None
+    return path
