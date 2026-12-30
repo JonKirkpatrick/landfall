@@ -76,3 +76,7 @@ Landfall is not connected with or endorsed by any of these. Anything made with t
 - Height: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved. The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.
 - Depth of the sea: NOAA National Centers for Environmental Information, whose mosaic includes the [GEBCO](https://www.gebco.net) grid.
 - Roads, water and buildings: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). What tiles hold from it stays under that licence when they are published.
+
+## License
+
+The code is under the [MIT License](LICENSE). The data it downloads, and the tiles made from them, stay under the terms of their sources, named above.
