@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from landfall import buildings, features, pipeline, recipe as recipes, roads, sources, water
+from landfall import buildings, features, heights, pipeline, recipe as recipes, roads, sources, water
 from landfall.features import Features, Flow, Shape
 from landfall.recipe import SEA, TEXEL, Frame, Recipe
 
@@ -56,6 +56,15 @@ def test_coast_is_where_the_ocean_ends():
     land, surface = shaped(low, ocean=ocean)
     assert (land[ocean] < SEA).all() and (surface[ocean] == SEA).all()
     assert (land[~ocean] > SEA).all() and (surface[~ocean] == water.NONE).all()
+
+
+def test_harbour_that_is_called_a_river_is_sea():
+    sea = np.zeros((9, 9), bool)
+    sea[:, :3] = True
+    level = np.zeros((9, 9), bool)
+    level[4, 3:7] = level[0, 8] = True  # An inlet, and a pond that does not reach the sea
+    found = heights.joined(sea, level)
+    assert found[4, 6] and not found[0, 8] and found.sum() == sea.sum() + 4
 
 
 def test_lake():
@@ -127,6 +136,17 @@ def test_stream_goes_under_a_hill_instead_of_splitting_it():
     result, surface = shaped(land, Features([], [], [stream([[20, 500], [1000, 500]])], []))
     assert np.array_equal(result[:, 127:133], land[:, 127:133]) and (surface[:, 127:133] == water.NONE).all()
     assert (surface[:, 60] > 0).any() and (surface[:, 200] > 0).any()
+
+
+def test_water_goes_on_under_its_banks():
+    land = np.full((20, 20), 10.0, np.float32)
+    land[:, 12:] = 2.0  # The slope falls away beside it
+    surface = np.full(land.shape, water.NONE, np.float32)
+    surface[:, 8:12], land[:, 8:12] = 9.0, 7.0
+    carried = water.under_banks(surface, land)
+    assert (carried[:, 8:12] == 9).all()
+    assert (carried[:, 7] == 9).all() and (carried[:, 6] == 9).all() and (carried[:, :6] == water.NONE).all()
+    assert (carried[:, 12:14] < land[:, 12:14]).all() and (carried[:, 14:] == water.NONE).all()
 
 
 def test_culvert_leaves_the_road_above_it():

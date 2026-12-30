@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 
 from . import roads
-from .recipe import APRON, RESOLUTION
+from .recipe import APRON, RESOLUTION, SEA
+from .water import NONE
 
 MAKER = "landfall"
 
@@ -22,7 +23,8 @@ CREDITS = {
               "the GEBCO grid",
 }
 STEPS = 256       # In a metre of height. What is finer means nothing, and takes twice the space in git
-PREFIX = {"height": "tile", "roads": "road", "water": "water"}
+PREFIX = {"height": "tile", "roads": "road", "water": "water", "cover": "cover"}
+NOTHING = {"water": NONE, "cover": 0}  # What a tile holds everywhere if it is left out
 
 
 def manifest_path(folder, name=None):
@@ -57,6 +59,8 @@ def write(recipe, channels, out, **more):
             for r, row in enumerate(range(recipe.rows[0], recipe.rows[1] + 1)):
                 for c, col in enumerate(range(recipe.cols[0], recipe.cols[1] + 1)):
                     y, x = r * step, c * step
+                    if channel in NOTHING and field[y:y + side, x:x + side].max() <= max(NOTHING[channel], SEA):
+                        continue  # The game knows of the sea
                     (tiles / f"{PREFIX[channel]}_{row}_{col}.bin").write_bytes(field[y:y + side, x:x + side].tobytes())
         lat, lon = recipe.frame.to_degrees(*recipe.corner)
         manifest = {
@@ -69,7 +73,7 @@ def write(recipe, channels, out, **more):
             "channels": list(channels),
             "madeBy": MAKER,
             **more,
-            "credits": [CREDITS[channel] for channel in channels],
+            "credits": [CREDITS[channel] for channel in channels if channel in CREDITS],
         }
         manifest_path(partial, recipe.name).write_text(json.dumps(manifest, indent=4, ensure_ascii=False) + "\n")
     except BaseException:
@@ -83,7 +87,7 @@ def write(recipe, channels, out, **more):
 
 def layout(channel):
     """Texels along each side of a texel of height, what a value is, and how many there are for a texel."""
-    return (roads.FINENESS, "u1", (2,)) if channel == "roads" else (1, "<f4", ())
+    return {"roads": (roads.FINENESS, "u1", (2,)), "cover": (1, "u1", ())}.get(channel, (1, "<f4", ()))
 
 
 def is_ours(folder):
@@ -107,14 +111,14 @@ def read(manifest_file, channel):
     for r in range(rows):
         for c in range(cols):
             path = folder / f"{PREFIX[channel]}_{first['row'] + r}_{first['col'] + c}.bin"
-            tile = np.fromfile(path, kind)
+            tile = np.fromfile(path, kind) if channel not in NOTHING or path.exists() else np.full(side * side, NOTHING[channel], kind)
             if tile.size != field[:side, :side].size:
                 raise ValueError(f"{path} has {tile.size} values instead of {field[:side, :side].size}")
             tile = tile.reshape(side, side, *values)
             y, x = r * step, c * step
-            if r:
+            if r and channel not in NOTHING:  # Tiles without any are left out
                 seam = max(seam, float(np.abs(field[y, x:x + side].astype(float) - tile[0])[bool(c):].max()))
-            if c:
+            if c and channel not in NOTHING:
                 seam = max(seam, float(np.abs(field[y:y + side, x].astype(float) - tile[:, 0])[bool(r):].max()))
             field[y:y + side, x:x + side] = tile
     return field, seam

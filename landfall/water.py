@@ -36,6 +36,7 @@ BANK_BEND = 0.03   # How much more with every metre from there, so that cliffs n
 BANK_REACH = 20.0
 DEEPEST_CUT = 8.0  # Metres. Where the land is higher than that above a river, it runs underground
 STEP = 8.0         # Metres between points along a river
+HIDDEN = 0.1, 0.8  # Metres that water is below the ground, at least, in the texels beside it. For drawing its edge
 
 
 def coarse_depths(recipe, path):
@@ -184,6 +185,17 @@ def follow(flows, ground, fixed):
                 if before[j] <= 0:
                     ready.append(j)
     return [np.column_stack([places[chain], height[chain]]) for chain in chains]
+
+
+def under_banks(surface, land):
+    """Carries the water on a few steps under the ground beside it, so that whoever draws it finds its edge where the
+    two meet. There it is always below the ground, also where a slope falls away beside a stream."""
+    surface = surface.copy()
+    for hidden in HIDDEN:
+        beside = maximum_filter(surface, 3)
+        new = (surface == NONE) & (beside != NONE)
+        surface[new] = np.minimum(beside, land - hidden)[new]
+    return surface
 
 
 def at(field, order=1):

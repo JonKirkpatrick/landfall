@@ -45,6 +45,21 @@ def ring_area(ring):
     return float(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1))) / 2
 
 
+def areas(recipe, path, kind_of):
+    """Each area in or beside the region with what `kind_of` makes of its tags, unless that is nothing."""
+    corner, size = np.array(recipe.grid), np.array(recipe.shape[::-1]) * TEXEL
+
+    def points(nodes):
+        return np.array([recipe.frame.to_metres(n.lat, n.lon) for n in nodes]) - corner
+
+    for thing in osmium.FileProcessor(str(path)).with_areas():
+        if not thing.is_area() or not (kind := kind_of(tags := dict(thing.tags))):
+            continue
+        rings = [[points(outer)] + [points(inner) for inner in thing.inner_rings(outer)] for outer in thing.outer_rings()]
+        if any((piece[0].max(0) > 0).all() and (piece[0].min(0) < size).all() for piece in rings):
+            yield Shape(rings, tags), kind
+
+
 def read(recipe, path):
     found = Features([], [], [], [])
     corner, size = np.array(recipe.grid), np.array(recipe.shape[::-1]) * TEXEL

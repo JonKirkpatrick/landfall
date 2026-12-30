@@ -39,6 +39,14 @@ WANTED = """
   wr[man_made~"^(bridge|pier|breakwater|embankment)$"];
 """
 
+# Asked for on its own, so that roads stay as they were in regions that have them already
+COVER = """
+  wr[natural~"^(wood|scrub|heath|grassland|fell|tundra|moor|wetland|bare_rock|scree|shingle|sand|beach|glacier)$"];
+  wr[landuse~"^(forest|farmland|farmyard|meadow|orchard|vineyard|grass|recreation_ground|village_green|cemetery|residential|commercial|retail|industrial|quarry|landfill|railway|construction)$"];
+  wr[leisure~"^(park|golf_course|pitch|garden)$"];
+  wr[aeroway~"^(aerodrome|apron)$"];
+"""
+
 
 class Unavailable(OSError):
     """Something could not be downloaded."""
@@ -128,12 +136,12 @@ def box(recipe, around):
     return tuple(round(v, 6) for v in (bottom, west, north, right))
 
 
-def osm_path(recipe, cache):
+def osm_path(recipe, cache, wanted=WANTED, prefix=""):
     """An extract that the recipe names, or one that is only for this region, however its edges may change."""
     if recipe.osm:
         return cache / "osm" / f"{recipe.osm}.osm.pbf"
-    key = zlib.crc32(json.dumps([box(recipe, AROUND), WANTED]).encode())
-    return cache / "osm" / f"{recipe.name.lower()}-{key:08x}.osm.pbf"
+    key = zlib.crc32(json.dumps([box(recipe, AROUND), wanted]).encode())
+    return cache / "osm" / f"{prefix}{recipe.name.lower()}-{key:08x}.osm.pbf"
 
 
 def pack(partial, path):
@@ -155,8 +163,13 @@ def pack(partial, path):
         packed.unlink(missing_ok=True)
 
 
-def fetch_osm(recipe, cache, say=nothing, progress=nothing):
-    path = osm_path(recipe, cache)
+def fetch_cover(recipe, cache, say=nothing, progress=nothing):
+    """Woods, marshes, fields, towns: what covers the land."""
+    return fetch_osm(recipe, cache, say, progress, COVER, "cover-", "what covers the land")
+
+
+def fetch_osm(recipe, cache, say=nothing, progress=nothing, wanted=WANTED, prefix="", what="roads, water and buildings"):
+    path = osm_path(recipe, cache, wanted, prefix)
     if path.exists():
         return path
     if recipe.osm:
@@ -166,9 +179,9 @@ def fetch_osm(recipe, cache, say=nothing, progress=nothing):
         raise ValueError(f"The region is {side:.0f} km long. Above {LARGEST_FOR_OVERPASS} km, download an extract from "
                          f"https://download.geofabrik.de, put it in {path.parent} as <name>.osm.pbf, and add "
                          'osm = "<name>" under [roads] in the region file.')
-    say("Asking OpenStreetMap for roads, water and buildings")
+    say(f"Asking OpenStreetMap for {what}")
     edges = ",".join(map(str, box(recipe, AROUND)))
-    query = f"[out:xml][timeout:{OVERPASS_SECONDS}][bbox:{edges}];({WANTED});(._;>;);out;"
+    query = f"[out:xml][timeout:{OVERPASS_SECONDS}][bbox:{edges}];({wanted});(._;>;);out;"
     save(OVERPASS, path, "OpenStreetMap", progress, urllib.parse.urlencode({"data": query}).encode(),
          {"Accept-Encoding": "gzip"}, pack)
     return path

@@ -8,6 +8,7 @@ from rasterio.enums import Resampling
 from rasterio.io import MemoryFile
 from rasterio.transform import from_origin
 from rasterio.windows import Window
+from scipy.ndimage import label
 
 from .recipe import TEXEL
 
@@ -50,9 +51,22 @@ def build(recipe, folder, sea=frozenset()):
     return np.maximum(sample(recipe, folder, sea), 0.0)
 
 
-def ocean(recipe, folder, sea=frozenset()):
-    """Which texels are the sea."""
-    return sample(recipe, folder, sea, "WBM", lambda kind: kind == OCEAN, 1.0) > 0.5
+TIDE = 0.1  # Metres. Water that is no higher, and joins the sea, is part of it
+
+
+def ocean(recipe, folder, land, sea=frozenset()):
+    """Which texels are the sea. Copernicus calls some harbours and inlets rivers."""
+    salt = sample(recipe, folder, sea, "WBM", lambda kind: kind == OCEAN, 1.0) > 0.5
+    return joined(salt, (sample(recipe, folder, sea, "WBM", lambda kind: kind != 0, 1.0) > 0.5) & (land <= TIDE))
+
+
+def joined(sea, level):
+    """The sea, and whatever is level with it and touches it."""
+    pieces, _ = label(sea | level, np.ones((3, 3)))
+    touches = np.zeros(pieces.max() + 1, bool)
+    touches[pieces[sea]] = True
+    touches[0] = False
+    return touches[pieces]
 
 
 def sample(recipe, folder, sea, layer="DEM", meaning=lambda land: land, at_sea=0.0):

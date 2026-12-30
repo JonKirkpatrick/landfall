@@ -4,14 +4,14 @@ import time
 
 import numpy as np
 
-from . import buildings, features, heights, roads, sources, tileset, water
+from . import buildings, cover, features, heights, roads, sources, tileset, water
 from .recipe import RESOLUTION, SEA
 
 
 def fetch(recipe, cache, say=print, progress=sources.nothing):
     """Downloads what is not in the cache yet. Returns the degrees that are sea, and the files with the rest."""
     return (sources.fetch_heights(recipe, cache, say, progress), sources.fetch_osm(recipe, cache, say, progress),
-            sources.fetch_depths(recipe, cache, say, progress))
+            sources.fetch_depths(recipe, cache, say, progress), sources.fetch_cover(recipe, cache, say, progress))
 
 
 def shape_land(recipe, land, ocean, known, found, ways=(), say=print):
@@ -55,15 +55,20 @@ def described(recipe, course):
 def build(recipe, cache, out, say=print, progress=sources.nothing):
     start = time.time()
     say(f"{recipe.name}: {recipe.shape[1] // RESOLUTION} by {recipe.shape[0] // RESOLUTION} tiles")
-    sea, osm, depths = fetch(recipe, cache, say, progress)
+    sea, osm, depths, covers = fetch(recipe, cache, say, progress)
     land = heights.build(recipe, cache / "dem", sea)
-    ocean = heights.ocean(recipe, cache / "dem", sea)
+    ocean = heights.ocean(recipe, cache / "dem", land, sea)
     ways = roads.read(recipe, osm)
     land, surface, on_ground, bridges = shape_land(recipe, land, ocean, water.coarse_depths(recipe, depths),
                                                    features.read(recipe, osm), ways, say)
     say(f"Land up to {land.max():.0f} m, sea down to {max(SEA - land.min(), 0):.0f} m")
     say(f"{len(on_ground)} roads on the ground, and {len(bridges)} bridges for the game to build")
-    folder = tileset.write(recipe, {"height": land, "roads": roads.build(recipe.shape, on_ground), "water": surface}, out,
+    covered = cover.build(recipe.shape, cover.read(recipe, covers))
+    dry = land > surface
+    say(f"What covers the land is known for {100 * np.count_nonzero(covered[dry]) / max(np.count_nonzero(dry), 1):.0f} % of it")
+    channels = {"height": land, "roads": roads.build(recipe.shape, on_ground), "water": water.under_banks(surface, land),
+                "cover": np.where(ocean, 0, covered)}
+    folder = tileset.write(recipe, channels, out,
                            bridges=[described(recipe, b) for b in bridges])
     say(f"Written to {folder} after {time.time() - start:.0f} s")
     return folder

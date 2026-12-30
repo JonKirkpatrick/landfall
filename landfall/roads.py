@@ -329,7 +329,9 @@ def dig(land, surface, wet, level, found, bridges):
         aside = np.maximum(away - half - SHOULDER, 0)
         inside = np.clip(inland - FIRM, 0, BANK_REACH)
         below = BELOW if course.road.width >= WIDE else BELOW_PATH
-        past = (inland <= 0) & (away > half)  # Beyond an end, where the road on the ground begins
+        # Beyond an end the road on the ground begins. Only the texels right beside it count, or the ground between
+        # them and those below the bridge would come through its corners
+        past = (inland <= 0) & (away > half + TEXEL * 1.5)
         limit = deck - np.minimum(np.where(inside > 0, DECK, 0.1) + inside * BANK, DECK + below) + aside * (BANK + BANK_BEND * aside)
         change = (aside < BANK_REACH) & ~wet[window] & (~level[window] | (inland > 0) & (away < half + TEXEL * 0.7)) & ~past
         change &= (surface[window] == NONE) | (limit < surface[window])

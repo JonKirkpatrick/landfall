@@ -119,6 +119,18 @@ def test_ground_below_a_bridge_is_dug_away_but_not_at_its_ends():
     assert np.abs(water.at(land)(bridge.points[[0, -1]]) - bridge.heights[[0, -1]]).max() < 0.3
 
 
+def test_ground_does_not_come_through_the_corners_of_a_bridge():
+    hillside = (20 + 0.5 * (SOUTH - 500) + 0.2 * np.abs(EAST - 500)).astype(np.float32)
+    path = dict(width=2.4, even=0.0)
+    for start in range(440, 445):  # Wherever its ends lie between the texels
+        found = [road([[20, 500], [start, 500]], nodes=[1, 2], **path), road([[start, 500], [560, 500]], nodes=[2, 3], bridge=True, layer=1, **path),
+                 road([[560, 500], [1000, 500]], nodes=[3, 4], **path), road([[500, 20], [500, 1000]], first=10)]
+        land, _, _, (bridge,) = graded(hillside, found)
+        for end in 0, -1:
+            corners = bridge.points[end] + np.array([[0, -1.2], [0, 1.2]])
+            assert (water.at(land)(corners) - bridge.heights[end]).max() < 0.12
+
+
 def test_layer_says_which_bridge_is_on_top():
     assert roads.layer_of({"bridge": "yes"}) == 1 and roads.layer_of({"bridge": "yes", "layer": "2"}) == 2
     assert roads.layer_of({}) == 0 and roads.layer_of({"layer": "ground"}) == 0
