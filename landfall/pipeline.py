@@ -4,8 +4,10 @@ import time
 
 import numpy as np
 
-from . import buildings, cover, features, heights, roads, sources, tileset, water
-from .recipe import RESOLUTION, SEA
+from . import buildings, cover, features, heights, ribbons, roads, sources, tileset, water
+from .recipe import RESOLUTION, SEA, TEXEL
+
+MARGIN = 12.0  # Metres from the edge of the region where roads end
 
 
 def fetch(recipe, cache, say=print, progress=sources.nothing):
@@ -14,7 +16,7 @@ def fetch(recipe, cache, say=print, progress=sources.nothing):
             sources.fetch_depths(recipe, cache, say, progress), sources.fetch_cover(recipe, cache, say, progress))
 
 
-def shape_land(recipe, land, ocean, known, found, ways=(), say=print):
+def shape_land(recipe, land, ocean, known, found, ways=(), say=print, planes=False):
     """Turns what was measured into land for the game.
 
     Returns it, the height of the water on it, the roads that lie on the ground, and the bridges."""
@@ -25,7 +27,7 @@ def shape_land(recipe, land, ocean, known, found, ways=(), say=print):
         landmarks = [b for b in found.buildings if buildings.is_landmark(b, recipe.landmarks)]
         land = buildings.level(land, landmarks, wet)
         say(f"{len(found.buildings)} buildings taken out, and level ground for {len(landmarks)} landmarks")
-    on_ground, bridges = roads.split(roads.courses(ways, water.at(land)), land.shape)
+    on_ground, bridges = roads.split(roads.courses(ways, water.at(land), planes), land.shape)
     land = water.sea_bed(water.beach(land, wet), wet, *known)
     surface = np.full(land.shape, water.NONE, np.float32)
     lakes = np.zeros(land.shape, bool)
@@ -44,12 +46,19 @@ def shape_land(recipe, land, ocean, known, found, ways=(), say=print):
     return land.astype(np.float32), surface, on_ground, bridges
 
 
-def described(recipe, course):
-    """A bridge for the manifest, in the game's metres."""
-    points = course.points - (np.array(recipe.corner) - recipe.grid)
-    return {"name": course.road.name, "width": round(course.road.width, 1), "paved": course.road.paved,
-            "points": [[round(float(v), 2) for v in (x, height, z)]
-                       for (x, z), height in zip(points, course.heights)]}
+def described(recipe, lines):
+    """The ribbons for the manifest, in the game's metres: what lies in the region, in one or more pieces each."""
+    shift = np.array(recipe.grid) - recipe.corner
+    size = np.array(recipe.shape[::-1]) * TEXEL
+    listed = []
+    for paved, line in lines:
+        at = line[:, [0, 2]]
+        inside = ((at > MARGIN) & (at < size - MARGIN)).all(1)
+        for piece in np.split(np.arange(len(line)), np.flatnonzero(np.diff(inside.astype(int))) + 1):
+            if inside[piece[0]] and len(piece) > 1:
+                points = line[piece] + [shift[0], 0, shift[1], 0, 0]
+                listed.append({"paved": bool(paved), "points": [[round(float(v), 3) for v in p] for p in points]})
+    return listed
 
 
 def build(recipe, cache, out, say=print, progress=sources.nothing):
@@ -58,17 +67,21 @@ def build(recipe, cache, out, say=print, progress=sources.nothing):
     sea, osm, depths, covers = fetch(recipe, cache, say, progress)
     land = heights.build(recipe, cache / "dem", sea)
     ocean = heights.ocean(recipe, cache / "dem", land, sea)
-    ways = roads.read(recipe, osm)
+    found = roads.read(recipe, osm)
+    ways = ribbons.soften(found, water.at(land))
     land, surface, on_ground, bridges = shape_land(recipe, land, ocean, water.coarse_depths(recipe, depths),
-                                                   features.read(recipe, osm), ways, say)
+                                                   features.read(recipe, osm), ways, say, planes=True)
+    lines = ribbons.join(on_ground + bridges)
+    land, surface = ribbons.carve(land, surface, lines)
     say(f"Land up to {land.max():.0f} m, sea down to {max(SEA - land.min(), 0):.0f} m")
-    say(f"{len(on_ground)} roads on the ground, and {len(bridges)} bridges for the game to build")
+    listed = described(recipe, lines)
+    say(f"{len(found)} roads became {len(listed)} ribbons, {len(bridges)} of them over others or over water")
     covered = cover.build(recipe.shape, cover.read(recipe, covers))
     dry = land > surface
     say(f"What covers the land is known for {100 * np.count_nonzero(covered[dry]) / max(np.count_nonzero(dry), 1):.0f} % of it")
-    channels = {"height": land, "roads": roads.build(recipe.shape, on_ground), "water": water.under_banks(surface, land),
+    channels = {"height": land, "roads": roads.build(recipe.shape, [ribbons.below(c) for c in on_ground]), "water": water.under_banks(surface, land),
                 "cover": np.where(ocean, 0, covered)}
     folder = tileset.write(recipe, channels, out,
-                           bridges=[described(recipe, b) for b in bridges])
+                           ribbons=listed)
     say(f"Written to {folder} after {time.time() - start:.0f} s")
     return folder

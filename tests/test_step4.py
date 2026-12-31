@@ -1,8 +1,10 @@
+import json
+
 import numpy as np
 import pytest
 
-from landfall import roads, water
-from landfall.recipe import TEXEL
+from landfall import pipeline, roads, tileset, water
+from landfall.recipe import TEXEL, Frame, Recipe
 from landfall.roads import Road
 
 N = 257
@@ -134,3 +136,25 @@ def test_ground_does_not_come_through_the_corners_of_a_bridge():
 def test_layer_says_which_bridge_is_on_top():
     assert roads.layer_of({"bridge": "yes"}) == 1 and roads.layer_of({"bridge": "yes", "layer": "2"}) == 2
     assert roads.layer_of({}) == 0 and roads.layer_of({"layer": "ground"}) == 0
+
+
+def test_what_crosses_a_tunnel_becomes_a_bridge():
+    below = road([[500, 480], [500, 520]], nodes=[1, 2], layer=-1)
+    over = road([[20, 500], [300, 500], [980, 500]], nodes=[3, 4, 5], even=35.0, name="High Street")
+    beside = road([[20, 900], [980, 900]], nodes=[6, 7])
+    first, bridge, last, other = roads.bridge_over([over, beside], [below])
+    assert [r.bridge for r in (first, bridge, last)] == [False, True, False] and other is beside
+    assert bridge.points[:, 0].min() == 500 - 16 and bridge.points[:, 0].max() == 500 + 16
+    assert first.nodes == [3, 4, bridge.nodes[0]] and last.nodes == [bridge.nodes[1], 5]
+    assert bridge.layer > below.layer and bridge.name == "High Street"
+
+
+def test_the_manifest_lists_what_lies_in_the_region():
+    recipe = Recipe("Test", Frame(48.0, -53.0, 47.5), (3, 3), (5, 5))
+    line = np.column_stack([np.linspace(-100, 1100, 121), np.full(121, 7.0), np.full(121, 502.0), np.full(121, 4.0), np.zeros(121)])
+    (listed,) = pipeline.described(recipe, [(True, line)])
+    points = np.array(listed["points"])
+    assert points[0, 0] > 0 and points[-1, 0] < 1024 and np.allclose(points[:, 2], 500) and np.allclose(points[:, 1], 7)
+    manifest = {"name": "Test", "ribbons": [listed, listed], "credits": ["a"]}
+    text = tileset.as_text(manifest)
+    assert json.loads(text) == manifest and len(text.splitlines()) < 12

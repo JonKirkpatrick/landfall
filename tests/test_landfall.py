@@ -92,7 +92,6 @@ def test_road_reaches_over_the_edge_of_a_tile(tmp_path):
     ({"highway": "primary", "lanes": "4"}, 15.0),
     ({"highway": "primary", "lanes": "2;3"}, 8.5),
     ({"highway": "tertiary", "width": "9.5 m", "lanes": "2"}, 9.5),
-    ({"highway": "motorway", "tunnel": "yes"}, None),
     ({"highway": "residential", "tunnel": "no"}, 7.0),
     ({"highway": "corridor"}, None),
 ])

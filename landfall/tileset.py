@@ -36,6 +36,16 @@ def manifest_path(folder, name=None):
     return found[0]
 
 
+def as_text(manifest):
+    """One line for each ribbon, or there would be one for every number."""
+    listed = manifest.get("ribbons")
+    text = json.dumps({**manifest, "ribbons": []} if listed else manifest, indent=4, ensure_ascii=False) + "\n"
+    if not listed:
+        return text
+    lines = ",\n".join("        " + json.dumps(r, separators=(",", ":")) for r in listed)
+    return text.replace('"ribbons": []', f'"ribbons": [\n{lines}\n    ]', 1)
+
+
 def write(recipe, channels, out, **more):
     """Writes the whole set or nothing, and leaves nothing else behind. `more` goes into the manifest."""
     target = Path(out) / recipe.name
@@ -75,7 +85,7 @@ def write(recipe, channels, out, **more):
             **more,
             "credits": [CREDITS[channel] for channel in channels if channel in CREDITS],
         }
-        manifest_path(partial, recipe.name).write_text(json.dumps(manifest, indent=4, ensure_ascii=False) + "\n")
+        manifest_path(partial, recipe.name).write_text(as_text(manifest))
     except BaseException:
         shutil.rmtree(partial)
         raise

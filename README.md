@@ -43,8 +43,7 @@ The page is served only to this computer, and other sites open in the same brows
 3. **The sea** gets a bed. Low land runs out into it, and cliffs stay. Near the shore it falls as gently as the game's waves expect, and further out it follows the known depths. Where nothing is known, as in harbours, it goes down to 16 m.
 4. **Lakes** get a bed that is deepest far from the shore, and more so in large lakes. Their real depth is not known.
 5. **Rivers and streams** are cut into the land. Their water only ever runs down, except into a lake that is known to be higher. Where the land is more than 8 m above it, it runs underground.
-6. **Roads** are made even along their length and level across, and the land beside them runs down or up to meet them. Paths and tracks follow the land as it is. Short bridges over a stream become a bank. Longer ones, and those over another road, are left out of the land and of the tiles, and listed in the manifest. Where one crosses a road, both give way until there is 5.5 m between them, and the ground below a bridge is dug away where it would touch it.
-
+6. **Roads** become thick, smooth ribbons, like those of a toy, rather than exact copies. What is minor or very short is left out. The two halves of a divided road become one, every kind of road has one width, and tangles of islands and short links become plain junctions. A slip road leaves the main road at one place and stays level with it until the two are clear of each other. Where one road crosses another, both give way until there is 5.5 m between them. The land is then cut or raised to meet them. Short bridges over a stream become a bank, and short tunnels become open road, with a bridge for whatever crosses it.
 7. **What covers the land** is drawn from the woods, marshes, fields, towns and so on in OpenStreetMap, small ones on top of large ones. Where nobody has mapped any, the tiles say so, and the game decides by itself what grows there.
 
 Heights are metres above the sea, in the tiles as in the game: the coast lies where it really is. The game's sea covers everything below 0, so land that is lower than the sea, as behind dikes, is raised to just above it.
@@ -60,8 +59,8 @@ Heights are metres above the sea, in the tiles as in the game: the coast lies wh
 - The first value of a tile is measured exactly at its north-west corner, and the others every 4 m from there.
 - Heights are rounded to 4 mm. What is finer means nothing, and takes twice the space in git.
 - Roads are finer: 513×513 texels of 2 m, of which the last row and column are the first of the next tile. Each has two bytes. The first is the distance to the edge of the nearest road, from 0 for 8 m inside it to 255 for 8 m or more outside. The second is 255 if that road is paved, and 0 if not. The game's `src/environment/Roads.h` and `bin/shaders/common/roads.glsl` read them, and must agree with `landfall/roads.py`.
-- The width comes from OpenStreetMap: its `width`, or else its number of lanes, or else what is usual for that kind of road. Tunnels, driveways, aisles of car parks and pavements are left out.
-- The manifest lists under `bridges` those that were left out: name, width, whether paved, and points as x, height and z in the game's metres.
+- The width of a road for cars depends on its kind, and on whether it has four lanes or more. Long tunnels, driveways, aisles of car parks and pavements are left out.
+- The manifest lists the roads and their bridges under `ribbons`: whether each is paved, and points as x, height, z, half the width, and how much it rises per metre to its right, all in metres from the first tile. Those that end in the same place meet there. The `road_` tiles hold only those on the ground, a metre narrower at each edge, so that the ribbons hide them.
 
 The whole region is worked out as one piece and cut up at the end, so tiles always fit together.
 
@@ -70,7 +69,9 @@ The whole region is worked out as one piece and cut up at the end, so tiles alwa
 1. St. John's from a region file, with the heights the game has today and better roads. **Done.**
 2. A map of the world to pick a region on, and downloads. **Done.**
 3. Sea, lakes and rivers with a bed, and level ground under landmarks. **Done.**
-4. Roads as lines with width, surface and bridges, and ground that is graded for them. **Done**. The bridges are listed, and the game builds them.
+4. Roads as lines with width, surface and bridges, and ground that is graded for them. **Done**. The game builds them from the list in the manifest.
+
+The rules for roads are the same everywhere. If a place comes out badly, a rule changes, never that place by hand, and the next build is better everywhere.
 
 ## Credits
 

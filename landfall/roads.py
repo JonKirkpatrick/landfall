@@ -1,7 +1,7 @@
 """Roads from OpenStreetMap: how high they lie, the ground along them, and the tiles the game draws them from."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import osmium
@@ -49,6 +49,13 @@ BELOW = 2.5        # so much for one that carries cars, and
 BELOW_PATH = 0.8   # so much for one that carries a path
 WIDE = 4.0         # Metres from which it carries cars
 FIRM = 5.0         # Metres from its ends where the ground reaches up to it
+STEEPEST = 0.16    # Metres per metre, for roads that all lie in one plane where they meet
+STRICT = 3e6       # How much that counts,
+PLANE = 1e8        # and how much the plane does
+BESIDE = 3e3       # How much it counts that a road is as high as the wider one it leaves, until
+CLEAR = 3.0        # so many metres are between them
+TUNNEL = 150.0     # Metres. One up to so long becomes an open road: the game has no tunnels
+OVER = 12.0        # Metres beside such a road where what crosses it becomes a bridge
 CULVERT = 25.0     # Metres. A bridge up to so long, with no road below it, becomes a bank with the water led through
 
 
@@ -62,12 +69,14 @@ class Road:
     bridge: bool = False
     name: str = ""
     layer: int = 0      # Which one is on top where two cross
+    kind: str = ""      # As OpenStreetMap calls it
+    oneway: bool = False  # Only from the first point to the last
 
 
 def width_of(tags):
     """Metres, or None for what is not a road to paint."""
     kind = tags.get("highway")
-    if (kind not in KINDS or tags.get("tunnel", "no") != "no" or tags.get("area") == "yes"
+    if (kind not in KINDS or tags.get("area") == "yes"
             or tags.get("indoor", "no") != "no" or tags.get(kind) in MINOR.get(kind, ())):
         return None
     usual, shoulder, _ = KINDS[kind]
@@ -89,31 +98,80 @@ def read(recipe, path):
     """The roads in and near the region."""
     corner = np.array(recipe.grid)
     size = np.array(recipe.shape[::-1]) * TEXEL
-    roads = []
+    roads, tunnels = [], []
     ways = osmium.FileProcessor(str(path)).with_locations().with_filter(osmium.filter.KeyFilter("highway"))
     for way in ways:
         if not way.is_way():
             continue
         tags = dict(way.tags)
         width = width_of(tags)
-        if width is None:
+        in_tunnel = tags.get("tunnel", "no") != "no"
+        if width is None or in_tunnel and not KINDS[tags["highway"]][2]:
             continue
         nodes = [n for n in way.nodes if n.location.valid()]
         if len(nodes) < 2:
             continue
         points = np.array([recipe.frame.to_metres(n.lat, n.lon) for n in nodes]) - corner
+        if in_tunnel and np.hypot(*np.diff(points, axis=0).T).sum() > TUNNEL:
+            continue
         if (points.max(0) > -BANK_REACH).all() and (points.min(0) < size + BANK_REACH).all():
+            oneway = tags.get("oneway", "yes" if tags["highway"] == "motorway" or tags.get("junction") == "roundabout" else "no")
+            if oneway in ("-1", "reverse"):
+                nodes, points = nodes[::-1], points[::-1]
+            tunnels += [len(roads)] * in_tunnel
             roads.append(Road([n.ref for n in nodes], points, width * recipe.width_scale, is_paved(tags),
                               KINDS[tags["highway"]][2], tags.get("bridge", "no") != "no", tags.get("name", ""),
-                              layer_of(tags)))
-    return roads
+                              layer_of(tags), tags["highway"], oneway in ("yes", "true", "1", "-1", "reverse")))
+    return bridge_over(roads, [roads[n] for n in tunnels])
+
+
+def bridge_over(roads, tunnels):
+    """The roads, with a bridge wherever one crosses what was a tunnel. The land above it is gone."""
+    result = []
+    for road in roads:
+        spans = []
+        along = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(road.points, axis=0).T))])
+        for below in tunnels if road.even and not road.bridge else ():
+            if (below.layer >= road.layer or set(below.nodes) & set(road.nodes) or (below.points.max(0) < road.points.min(0)).any()
+                    or (below.points.min(0) > road.points.max(0)).any()):
+                continue
+            a, way = road.points[:-1], np.diff(road.points, axis=0)
+            for c, d in zip(below.points[:-1], np.diff(below.points, axis=0)):
+                turn, gap = way[:, 0] * d[1] - way[:, 1] * d[0], c - a
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    t = (gap[:, 0] * d[1] - gap[:, 1] * d[0]) / turn
+                    u = (gap[:, 0] * way[:, 1] - gap[:, 1] * way[:, 0]) / turn
+                for k in np.flatnonzero((t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)):
+                    middle, half = along[k] + t[k] * (along[k + 1] - along[k]), below.width / 2 + OVER
+                    spans.append((max(middle - half, 0.0), min(middle + half, along[-1])))
+        cuts = [0.0]  # From here to there on the ground, from there to the next a bridge, and so on
+        for start, end in sorted(spans):
+            if len(cuts) > 1 and start <= cuts[-1]:
+                cuts[-1] = max(cuts[-1], end)
+            else:
+                cuts += [start, end]
+        cuts.append(along[-1])
+        if not spans:
+            result.append(road)
+            continue
+        ids = {0.0: road.nodes[0], along[-1]: road.nodes[-1]}
+        for n, (start, end) in enumerate(zip(cuts[:-1], cuts[1:])):
+            if end <= start:
+                continue
+            inner = np.flatnonzero((along > start) & (along < end))
+            at = np.concatenate([[start], along[inner], [end]])
+            points = np.column_stack([np.interp(at, along, road.points[:, i]) for i in (0, 1)])
+            nodes = [ids.setdefault(s, ("over", road.nodes[0], road.nodes[-1], round(s, 3))) for s in (start, end)]
+            result.append(replace(road, nodes=[nodes[0], *(road.nodes[i] for i in inner), nodes[1]], points=points,
+                                  bridge=bool(n % 2), layer=max(road.layer, 1) if n % 2 else road.layer))
+    return result
 
 
 def layer_of(tags):
     try:
         return int(tags["layer"])
     except (KeyError, ValueError):
-        return int(tags.get("bridge", "no") != "no")
+        return int(tags.get("bridge", "no") != "no") - int(tags.get("tunnel", "no") != "no")
 
 
 @dataclass(frozen=True)
@@ -151,11 +209,12 @@ def crossings(roads, chains, places):
     return found
 
 
-def courses(roads, ground):
+def courses(roads, ground, planes=False):
     """How high each road lies: near the ground, but even, and the same for all that meet in a point.
 
     `ground` gives the height of the land at points. Bridges take no notice of it, only of what they join and of the
-    roads below them, which both give way until there is room."""
+    roads below them, which both give way until there is room. With `planes`, all roads that meet in a point lie in
+    one plane there, whichever way they come, and none is steeper than STEEPEST if it can be helped."""
     places, index, chains = [], {}, []
 
     def point(key, place):
@@ -180,7 +239,7 @@ def courses(roads, ground):
     # The least squares of: how far it is from the ground, and how much its slope changes
     weight = np.zeros(len(places))
     first, middle, last, even = [], [], [], []
-    ends, held = {}, []
+    ends, held, arms = {}, [], {}
     uses = Counter(place for chain in chains for place in chain[[0, -1]])
     for road, chain in zip(roads, chains):
         evened = road.even or road.bridge * BRIDGE_EVEN
@@ -198,8 +257,10 @@ def courses(roads, ground):
             continue
         ends.setdefault(chain[0], []).append((chain[1], road.even))
         ends.setdefault(chain[-1], []).append((chain[-2], road.even))
+        arms.setdefault(chain[0], []).append((road, chain))
+        arms.setdefault(chain[-1], []).append((road, chain[::-1]))
     for here, meeting in ends.items():
-        if len(meeting) == 2:  # One road that is drawn in two parts
+        if len(meeting) == 2 and not planes:  # One road that is drawn in two parts
             (a, one), (b, two) = meeting
             first.append([a]), middle.append([here]), last.append([b]), even.append([max(min(one, two), 1.0)])
     a, b, c, even = (np.concatenate(part) for part in (first, middle, last, even))
@@ -208,30 +269,92 @@ def courses(roads, ground):
     row = np.arange(len(a))
     bend = csr_matrix((np.concatenate([strength / before, -strength / before - strength / after, strength / after]),
                        (np.concatenate([row, row, row]), np.concatenate([a, b, c]))), (len(a), len(places)))
+    system = bend.T @ bend
+    if planes:
+        system = system + lie_flat(places, {k: v for k, v in ends.items() if len(v) > 1}) + lie_beside(places, arms.values())
     for upper, lower, *_, a, b, u in over:  # What was measured there is the bridge
         chain = chains[lower]
         middle_of = places[a] + (places[b] - places[a]) * u
         weight[chain[np.hypot(*(places[chain] - middle_of).T) < roads[upper].width / 2 + AROUND]] = 0
     weight[held] = np.maximum(weight[held], STEP)
     weight = np.maximum(weight, 1e-4)  # Paths have no other: they are as high as the ground, or the road they join
-    system = bend.T @ bend + csr_matrix((weight, (np.arange(len(places)),) * 2), (len(places),) * 2)
+    system = system + csr_matrix((weight, (np.arange(len(places)),) * 2), (len(places),) * 2)
 
     # A few times, because what makes room in one place may take it in another
     tight, height = np.zeros(len(over), bool), None
-    for _ in range(5):
+    steps = np.unique(np.sort(np.concatenate([np.column_stack([c[:-1], c[1:]]) for c in chains]), axis=1), axis=0)
+    span = np.maximum(np.hypot(*(places[steps[:, 1]] - places[steps[:, 0]]).T), 0.5)
+    steep = np.zeros(len(steps))  # Which way each that is too steep climbs
+    for _ in range(12 if planes else 5):
         rows = [over[i] for i in np.flatnonzero(tight)]
         where = np.array([[a, b, c, d] for _, _, a, b, _, c, d, _ in rows], int).reshape(-1, 4)
         share = np.array([[1 - t, t, u - 1, -u] for _, _, _, _, t, _, _, u in rows]).reshape(-1, 4)
         apart = csr_matrix((share.ravel(), (np.repeat(np.arange(len(rows)), 4), where.ravel())), (len(rows), len(places)))
         strict = 1000.0
-        height = splu((system + strict * apart.T @ apart).tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
-                      options={"SymmetricMode": True}).solve(weight * land + strict * ROOM * apart.T @ np.ones(len(rows)))
+        much = np.flatnonzero(steep)
+        climb = csr_matrix((np.concatenate([-1 / span[much], 1 / span[much]]), (np.tile(np.arange(len(much)), 2), steps[much].T.ravel())),
+                           (len(much), len(places)))
+        height = splu((system + strict * apart.T @ apart + STRICT * climb.T @ climb).tocsc(), permc_spec="MMD_AT_PLUS_A",
+                      diag_pivot_thresh=0.0, options={"SymmetricMode": True}).solve(
+            weight * land + strict * ROOM * apart.T @ np.ones(len(rows)) + STRICT * STEEPEST * climb.T @ steep[much])
         room = np.array([(1 - t) * height[a] + t * height[b] - (1 - u) * height[c] - u * height[d]
                          for _, _, a, b, t, c, d, u in over])
-        if not ((room < ROOM - 0.1) & ~tight).any():
+        slope = (height[steps[:, 1]] - height[steps[:, 0]]) / span
+        fresh = (np.abs(slope) > STEEPEST * 1.05) & (steep == 0) & planes
+        if not ((room < ROOM - 0.1) & ~tight).any() and not fresh.any():
             break
+        steep[fresh] = np.sign(slope[fresh])
         tight |= room < ROOM - 0.1
     return [Course(road, places[chain], height[chain]) for road, chain in zip(roads, chains)]
+
+
+def lie_flat(places, meetings):
+    """The least squares that put all roads that meet into one plane. How it leans is worked out along with the
+    heights, and then taken out of the equations again."""
+    rows, cols, values = [], [], []
+    for here, meeting in meetings.items():
+        around = np.array([a for a, _ in meeting])
+        ways = places[around] - places[here]
+        far = np.maximum(np.hypot(*ways.T), 0.5)
+        ways = ways / far[:, None]
+        rises = np.column_stack([-1 / far, np.diag(1 / far)])
+        # What is left of the slopes once the plane that fits them best has been taken away
+        lean = np.linalg.solve(ways.T @ ways + 1e-3 * np.eye(2), ways.T)
+        left = (np.eye(len(around)) - ways @ lean) @ rises
+        part = PLANE * left.T @ left
+        who = np.concatenate([[here], around])
+        rows.append(np.repeat(who, len(who))), cols.append(np.tile(who, len(who))), values.append(part.ravel())
+    if not rows:
+        return csr_matrix((len(places),) * 2)
+    return csr_matrix((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))), (len(places),) * 2)
+
+
+def lie_beside(places, meetings):
+    """The least squares that keep a road as high as the wider one that it leaves, for as long as they lie side by side.
+    Otherwise a slip road that climbs at once would tip the whole main road over."""
+    rows, cols, values, count = [], [], [], 0
+    for meeting in meetings:
+        meeting = sorted(meeting, key=lambda arm: -arm[0].width)
+        for k, (road, chain) in enumerate(meeting):
+            for place in chain[1:]:
+                # The nearest of the wider ones, and where along it
+                best = None
+                for other, main in meeting[:k]:
+                    a, way = places[main[:-1]], np.diff(places[main], axis=0)
+                    share = np.clip(((places[place] - a) * way).sum(1) / np.maximum((way ** 2).sum(1), 1e-9), 0, 1)
+                    away = np.hypot(*(places[place] - a - share[:, None] * way).T)
+                    i = away.argmin()
+                    if away[i] < (road.width + other.width) / 2 + CLEAR and (best is None or away[i] < best[0]):
+                        best = away[i], main[i], main[i + 1], share[i]
+                if best is None:
+                    break
+                _, a, b, t = best
+                rows += [count] * 3
+                cols += [place, a, b]
+                values += [1.0, t - 1.0, -t]
+                count += 1
+    level = csr_matrix((values, (rows, cols)), (count, len(places)))
+    return BESIDE * level.T @ level
 
 
 def paint(found, shape):
