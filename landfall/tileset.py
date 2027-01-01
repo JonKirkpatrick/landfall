@@ -155,15 +155,17 @@ def read(tiles, channel):
     rows, cols = (last[k] - first[k] + 1 for k in ("row", "col"))
     fine, kind, values = layout(channel)
     step, side = RESOLUTION * fine, RESOLUTION * fine + APRON
-    field = np.empty((rows * step + APRON, cols * step + APRON, *values), kind)
+    field = np.full((rows * step + APRON, cols * step + APRON, *values), NOTHING.get(channel, 0), kind)
     seam = 0.0
     for r in range(rows):
         for c in range(cols):
             row, col = first["row"] + r, first["col"] + c
             data = tiles.tile(channel, row, col)
-            if data is None and channel not in NOTHING:
+            if data is None:
+                if channel in NOTHING:
+                    continue  # The tiles beside it know what is on the edges they share with it
                 raise FileNotFoundError(f"{tiles.path} has no {channel} for the tile {row} {col}")
-            tile = np.full(side * side, NOTHING[channel], kind) if data is None else np.frombuffer(data, kind)
+            tile = np.frombuffer(data, kind)
             if tile.size != field[:side, :side].size:
                 raise ValueError(f"{tiles.path}: the {channel} of the tile {row} {col} has {tile.size} values instead of {field[:side, :side].size}")
             tile = tile.reshape(side, side, *values)

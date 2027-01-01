@@ -182,3 +182,14 @@ def test_older_tiles_become_a_region(tmp_path):
     assert np.array_equal(tileset.read(again, "height")[0], land) and again.ribbons == [line]
     with pytest.raises(ValueError, match="recipe"):
         pipeline.convert(region(), old, tmp_path)
+
+
+def test_a_tile_keeps_its_edge_beside_one_without_any_water(tmp_path):
+    """A river that runs into the sea lies a little lower than that under its banks, up to the last row and column."""
+    recipe = region(rows=(0, 1), cols=(0, 1))
+    surface = np.full(recipe.shape, -1000.0, np.float32)
+    surface[100:110, 200:RESOLUTION + 1] = surface[200:RESOLUTION + 1, 100:110] = -0.1875
+    surface[100:110, 200:210] = 3.0  # So this tile has water, and the others only what they share with it
+    file = tileset.write(recipe, {"height": np.ones(recipe.shape, np.float32), "water": surface}, tmp_path)
+    assert [key for key in Region(file).parts if key[0] == "WATR"] == [("WATR", 0, 0)]
+    assert np.array_equal(tileset.read(file, "water")[0], surface)

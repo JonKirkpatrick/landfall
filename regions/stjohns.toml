@@ -1,6 +1,7 @@
 # St. John's, Newfoundland: the land the game started with.
 
 name = "StJohns"
+title = "St. John's"
 
 # Where tile 0, 0 has its north-west corner, and the latitude at which a degree of longitude is
 # measured. These are the numbers the first tiles were made with. Props and bridges in the game are
