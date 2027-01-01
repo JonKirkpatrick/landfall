@@ -1,4 +1,4 @@
-"""What to build: a region file, and where its land lies on the globe."""
+"""What to build: a recipe, and where its land lies on the globe."""
 
 import json
 import math
@@ -65,10 +65,12 @@ class Recipe:
     inland: bool = True      # Whether lakes and rivers get a bed
     buildings: bool = True   # Whether buildings are taken out of the heights
     landmarks: tuple[str, ...] = ()  # Names of buildings to level the ground for, besides the well-known ones
+    title: str = ""   # What the player reads. Its name if left out
+    author: str = ""  # Who made it, for those who want to say so
 
     def __post_init__(self):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,39}", self.name):
-            raise ValueError(f"The name {self.name!r} becomes a folder: use up to 40 letters and digits, and begin with a letter")
+            raise ValueError(f"The name {self.name!r} becomes a file: use up to 40 letters and digits, and begin with a letter")
         for what, span in ("rows", self.rows), ("cols", self.cols):
             if len(span) != 2 or span[0] > span[1] or span[0] < 0:
                 raise ValueError(f"{what} must be the first and the last tile, not {list(span)}")
@@ -98,9 +100,9 @@ class Recipe:
 
 
 def load(path):
-    data = tomllib.loads(Path(path).read_text())
+    data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     roads, land = (data.get(k, {}) for k in ("roads", "land"))
-    known = {"": {"name", "frame", "tiles", "roads", "land"}, "tiles": {"rows", "cols"},
+    known = {"": {"name", "title", "author", "frame", "tiles", "roads", "land"}, "tiles": {"rows", "cols"},
              "roads": {"osm", "width_scale"}, "land": {"lakes_and_rivers", "remove_buildings", "landmarks"}}
     for part, keys in known.items():
         if strange := set(data.get(part, {}) if part else data) - keys:
@@ -115,11 +117,13 @@ def load(path):
         inland=land.get("lakes_and_rivers", True),
         buildings=land.get("remove_buildings", True),
         landmarks=tuple(land.get("landmarks", ())),
+        title=str(data.get("title", "")),
+        author=str(data.get("author", "")),
     )
 
 
 def save_new(recipe, folder):
-    """Writes a region file for a new region. An old one is never replaced."""
+    """Writes a recipe for a new region. An old one is never replaced."""
     path = Path(folder) / f"{recipe.name.lower()}.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     text = f"""name = "{recipe.name}"
@@ -144,7 +148,7 @@ remove_buildings = {str(recipe.buildings).lower()}
 landmarks = {json.dumps(list(recipe.landmarks), ensure_ascii=False)}          # More buildings to level the ground for, by their name in OpenStreetMap
 """
     try:
-        with open(path, "x") as file:
+        with open(path, "x", encoding="utf-8") as file:
             file.write(text)
     except FileExistsError:
         raise FileExistsError(f"There is already a region called {recipe.name}: {path}") from None

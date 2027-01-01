@@ -1,7 +1,5 @@
 """Pictures of land from above."""
 
-import json
-
 import numpy as np
 import rasterio
 from PIL import Image
@@ -22,25 +20,36 @@ def relief(land, east_step, south_step):
     return np.clip(150 - 220 * (south + east), 20, 245)[..., None].repeat(3, 2)
 
 
-def of_tileset(manifest, sea=0.0):
-    land, _ = tileset.read(manifest, "height")
+def of_tileset(tiles, sea=0.0):
+    tiles = tileset.Tileset(tiles)
+    return Image.fromarray(drawn({channel: tileset.read(tiles, channel)[0] for channel in tiles.channels}, sea))
+
+
+def small(channels, size=256):
+    """The picture that goes into a region, this many pixels wide or high at most."""
+    picture = Image.fromarray(drawn(channels))
+    picture.thumbnail((size, size), Image.Resampling.BOX)
+    return np.asarray(picture)
+
+
+def drawn(channels, sea=0.0):
+    """Red, green and blue for every texel."""
+    land = channels["height"]
     picture = relief(land, recipes.TEXEL, recipes.TEXEL)
-    channels = json.loads(manifest.read_text())["channels"]
     if "cover" in channels:
-        kinds, light = tileset.read(manifest, "cover")[0], picture / 150
+        kinds, light = channels["cover"], picture / 150
         for kind, colour in COVERS.items():
             picture = np.where((kinds == kind)[..., None], np.clip(np.array(colour) * light, 0, 255), picture)
     surface = np.full(land.shape, sea, np.float32)
     if "water" in channels:
-        surface = np.maximum(surface, tileset.read(manifest, "water")[0])
+        surface = np.maximum(surface, channels["water"])
     depth = np.maximum(surface - land, 0)[..., None]
     picture = np.where(depth > 0, np.array(SHALLOW) + (np.array(DEEP) - SHALLOW) * (1 - np.exp(-depth / 25)), picture)
     if "roads" in channels:
-        road, _ = tileset.read(manifest, "roads")
-        road = road[::roads.FINENESS, ::roads.FINENESS]
+        road = channels["roads"][::roads.FINENESS, ::roads.FINENESS]
         picture[road[..., 0] < 128] = (150, 110, 60)
         picture[(road[..., 0] < 128) & (road[..., 1] > 127)] = (215, 70, 35)
-    return Image.fromarray(picture.astype(np.uint8))
+    return picture.astype(np.uint8)
 
 
 def of_cell(path, size=600):

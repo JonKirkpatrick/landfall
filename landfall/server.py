@@ -39,11 +39,11 @@ class Work:
     def state(self):
         regions = []
         for file, recipe in self.recipes().items():
-            manifest = self.out / recipe.name / f"{recipe.name.lower()}_manifest.json"
+            made = tileset.path_of(self.out, recipe.name)
             regions.append({
                 "file": file, "name": recipe.name, "outline": recipe.outline,
                 "cols": recipe.shape[1] // recipes.RESOLUTION, "rows": recipe.shape[0] // recipes.RESOLUTION,
-                "cells": heights.cells(recipe), "built": manifest.stat().st_mtime_ns if manifest.exists() else None,
+                "cells": heights.cells(recipe), "built": made.stat().st_mtime_ns if made.exists() else None,
             })
         cells = []
         for path in (self.cache / "dem").glob("Copernicus_DSM_COG_10_*_DEM.tif"):
@@ -155,7 +155,7 @@ def handler(work, port):
                     file = work.cache / "dem" / heights.cell_name(int(match[1]), int(match[2]))
                     self.answer(cell_picture(file, file.stat().st_mtime_ns), "image/png", keep=True)
                 elif match := re.fullmatch(r"/preview/([A-Za-z0-9]+)\.png", path):
-                    file = tileset.manifest_path(work.out / match[1])
+                    file = tileset.path_of(work.out, match[1])
                     self.answer(region_picture(file, file.stat().st_mtime_ns), "image/png", keep=True)
                 else:
                     self.answer({"error": "Not found"}, code=404)

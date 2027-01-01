@@ -1,7 +1,6 @@
 """The command line."""
 
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
@@ -35,10 +34,9 @@ def show_map(args):
 
 
 def compare(args):
-    """How two tilesets differ, and whether the tiles of each fit together."""
-    a, b = (Path(p) if Path(p).is_file() else tileset.manifest_path(Path(p)) for p in (args.first, args.second))
-    has = [set(json.loads(p.read_text())["channels"]) for p in (a, b)]
-    for channel in sorted(has[0] & has[1]):
+    """How two regions differ, and whether the tiles of each fit together."""
+    a, b = tileset.Tileset(args.first), tileset.Tileset(args.second)
+    for channel in sorted({*a.channels} & {*b.channels}):
         (one, seam_one), (two, seam_two) = tileset.read(a, channel), tileset.read(b, channel)
         print(f"{channel}: tiles differ at their edges by up to {seam_one:g} in the first and {seam_two:g} in the second")
         if one.shape != two.shape:
@@ -49,8 +47,12 @@ def compare(args):
 
 
 def preview(args):
-    manifest = Path(args.tiles) if Path(args.tiles).is_file() else tileset.manifest_path(Path(args.tiles))
-    pictures.of_tileset(manifest, args.sea).save(args.picture)
+    pictures.of_tileset(args.region, args.sea).save(args.picture)
+
+
+def convert(args):
+    recipe = recipes.load(args.recipe)
+    print(f"Written to {pipeline.convert(recipe, Path(args.tiles), Path(args.out))}")
 
 
 def main():
@@ -59,15 +61,15 @@ def main():
 
     folders = argparse.ArgumentParser(add_help=False)
     folders.add_argument("--cache", default="cache", help="folder with the downloaded data")
-    folders.add_argument("--out", default="out", help="folder for the tilesets")
+    folders.add_argument("--out", default="out", help="folder for the regions")
 
     command = commands.add_parser("map", parents=[folders], help="pick a region on a map, in the browser")
-    command.add_argument("--regions", default="regions", help="folder with the region files")
+    command.add_argument("--regions", default="regions", help="folder with the recipes")
     command.add_argument("--port", type=int, default=8712)
     command.add_argument("--no-browser", action="store_true", help="only print the address")
     command.set_defaults(run=show_map)
 
-    command = commands.add_parser("build", parents=[folders], help="make the tiles of a region, downloading what it needs")
+    command = commands.add_parser("build", parents=[folders], help="make a region, downloading what it needs")
     command.add_argument("recipe", help="such as regions/stjohns.toml")
     command.set_defaults(run=build)
 
@@ -75,16 +77,22 @@ def main():
     command.add_argument("recipe")
     command.set_defaults(run=fetch)
 
-    command = commands.add_parser("compare", help="see how two tilesets differ")
-    command.add_argument("first", help="manifest, or a folder with one")
+    command = commands.add_parser("compare", help="see how two regions differ")
+    command.add_argument("first", help="region, or a folder of older tiles")
     command.add_argument("second")
     command.set_defaults(run=compare)
 
-    command = commands.add_parser("preview", help="draw a tileset from above")
-    command.add_argument("tiles", help="manifest, or a folder with one")
+    command = commands.add_parser("preview", help="draw a region from above")
+    command.add_argument("region", help="region, or a folder of older tiles")
     command.add_argument("picture", help="such as out/stjohns.png")
     command.add_argument("--sea", type=float, default=0.0, help="its height in metres")
     command.set_defaults(run=preview)
+
+    command = commands.add_parser("convert", help="pack tiles from before there were region files")
+    command.add_argument("recipe", help="what they were made from")
+    command.add_argument("tiles", help="the folder with their manifest")
+    command.add_argument("--out", default="out", help="folder for the region")
+    command.set_defaults(run=convert)
 
     args = parser.parse_args()
     try:

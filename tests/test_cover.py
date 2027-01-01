@@ -1,9 +1,8 @@
-import json
-
 import numpy as np
 import pytest
 
 from landfall import cover, sources, tileset, water
+from landfall.regionfile import Region
 from landfall.features import Shape
 from landfall.recipe import Frame, Recipe
 
@@ -37,11 +36,11 @@ def test_tiles_with_nothing_known_are_left_out(tmp_path):
     field = np.zeros(here.shape, np.uint8)
     field[10:20, 300:310] = cover.FIELD
     heights = np.ones(here.shape, np.float32)
-    folder = tileset.write(here, {"height": heights, "water": heights * water.NONE, "cover": field}, tmp_path)
-    assert [p.name for p in sorted((folder / "tiles/Test").glob("cover*"))] == ["cover_0_1.bin"]
-    again, seam = tileset.read(tileset.manifest_path(folder), "cover")
+    file = tileset.write(here, {"height": heights, "water": heights * water.NONE, "cover": field}, tmp_path)
+    assert [key for key in Region(file).parts if key[0] in ("COVR", "WATR")] == [("COVR", 0, 1)]
+    again, seam = tileset.read(file, "cover")
     assert np.array_equal(again, field) and seam == 0
-    assert json.loads(tileset.manifest_path(folder).read_text())["channels"] == ["height", "water", "cover"]
+    assert tileset.Tileset(file).channels == ["height", "water", "cover"]
 
 
 def test_cover_does_not_change_which_roads_are_kept(tmp_path):

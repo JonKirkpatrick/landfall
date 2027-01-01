@@ -1,10 +1,10 @@
-"""From a region file to tiles."""
+"""From a recipe to a region."""
 
 import time
 
 import numpy as np
 
-from . import buildings, cover, features, heights, ribbons, roads, sources, tileset, water
+from . import buildings, cover, features, heights, preview, ribbons, roads, sources, tileset, water
 from .recipe import RESOLUTION, SEA, TEXEL
 
 MARGIN = 12.0  # Metres from the edge of the region where roads end
@@ -47,7 +47,7 @@ def shape_land(recipe, land, ocean, known, found, ways=(), say=print, planes=Fal
 
 
 def described(recipe, lines):
-    """The ribbons for the manifest, in the game's metres: what lies in the region, in one or more pieces each."""
+    """The ribbons for the region, in the game's metres: what lies in the region, in one or more pieces each."""
     shift = np.array(recipe.grid) - recipe.corner
     size = np.array(recipe.shape[::-1]) * TEXEL
     listed = []
@@ -81,7 +81,16 @@ def build(recipe, cache, out, say=print, progress=sources.nothing):
     say(f"What covers the land is known for {100 * np.count_nonzero(covered[dry]) / max(np.count_nonzero(dry), 1):.0f} % of it")
     channels = {"height": land, "roads": roads.build(recipe.shape, [ribbons.below(c) for c in on_ground]), "water": water.under_banks(surface, land),
                 "cover": np.where(ocean, 0, covered)}
-    folder = tileset.write(recipe, channels, out,
-                           ribbons=listed)
-    say(f"Written to {folder} after {time.time() - start:.0f} s")
-    return folder
+    file = tileset.write(recipe, channels, out, listed, preview.small(channels))
+    say(f"Written to {file} after {time.time() - start:.0f} s")
+    return file
+
+
+def convert(recipe, tiles, out):
+    """Packs a folder of tiles from before there were regions. Nothing in them changes."""
+    old = tileset.Tileset(tiles)
+    corners = [{"row": recipe.rows[i], "col": recipe.cols[i]} for i in (0, 1)]
+    if old.land["name"] != recipe.name or [old.land["tileBoundsUpperLeft"], old.land["tileBoundsLowerRight"]] != corners:
+        raise ValueError(f"{tiles} was not made from the recipe of {recipe.name}")
+    channels = {channel: tileset.read(old, channel)[0] for channel in old.channels}
+    return tileset.write(recipe, channels, out, old.ribbons, preview.small(channels))

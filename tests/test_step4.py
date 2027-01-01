@@ -1,9 +1,7 @@
-import json
-
 import numpy as np
 import pytest
 
-from landfall import pipeline, roads, tileset, water
+from landfall import pipeline, roads, water
 from landfall.recipe import TEXEL, Frame, Recipe
 from landfall.roads import Road
 
@@ -149,12 +147,9 @@ def test_what_crosses_a_tunnel_becomes_a_bridge():
     assert bridge.layer > below.layer and bridge.name == "High Street"
 
 
-def test_the_manifest_lists_what_lies_in_the_region():
+def test_the_ribbons_are_what_lies_in_the_region():
     recipe = Recipe("Test", Frame(48.0, -53.0, 47.5), (3, 3), (5, 5))
     line = np.column_stack([np.linspace(-100, 1100, 121), np.full(121, 7.0), np.full(121, 502.0), np.full(121, 4.0), np.zeros(121)])
     (listed,) = pipeline.described(recipe, [(True, line)])
     points = np.array(listed["points"])
     assert points[0, 0] > 0 and points[-1, 0] < 1024 and np.allclose(points[:, 2], 500) and np.allclose(points[:, 1], 7)
-    manifest = {"name": "Test", "ribbons": [listed, listed], "credits": ["a"]}
-    text = tileset.as_text(manifest)
-    assert json.loads(text) == manifest and len(text.splitlines()) < 12

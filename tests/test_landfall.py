@@ -1,12 +1,15 @@
 import json
+import struct
+import zlib
 
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from landfall import heights, roads, tileset
+from landfall import heights, pipeline, preview, regionfile, roads, tileset
 from landfall.recipe import RESOLUTION, TEXEL, Frame, Recipe, load
+from landfall.regionfile import Region
 
 
 def region(rows=(0, 1), cols=(0, 1), north=46.5, west=10.5):
@@ -81,8 +84,8 @@ def test_road_reaches_over_the_edge_of_a_tile(tmp_path):
     recipe = region()
     edge = RESOLUTION * TEXEL
     field = roads.build(recipe.shape, [straight([[edge - 6.0, 0.0], [edge - 6.0, 2048.0]], 7.0)])
-    folder = tileset.write(recipe, {"height": np.zeros(recipe.shape, np.float32), "roads": field}, tmp_path)
-    back, seam = tileset.read(tileset.manifest_path(folder), "roads")
+    file = tileset.write(recipe, {"height": np.zeros(recipe.shape, np.float32), "roads": field}, tmp_path)
+    back, seam = tileset.read(file, "roads")
     assert seam == 0 and np.array_equal(back, field)
     assert back[100, RESOLUTION * roads.FINENESS + 1, 0] < 255  # The tile to the east knows of a road that never enters it
 
@@ -102,20 +105,80 @@ def test_width_of_roads(tags, width):
 def test_writing_leaves_no_mess(tmp_path):
     recipe = region(rows=(3, 3), cols=(5, 6))
     land = np.zeros(recipe.shape, np.float32)
-    tileset.write(recipe, {"height": land, "roads": roads.build(recipe.shape, [])}, tmp_path)
+    first = tileset.write(recipe, {"height": land, "roads": roads.build(recipe.shape, [])}, tmp_path)
+    before = json.loads(Region(first).read("INFO"))
     tileset.write(recipe, {"height": land}, tmp_path)  # The roads of before must not stay
-    names = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
-    assert names == ["Test/test_manifest.json", "Test/tiles/Test/tile_3_5.bin", "Test/tiles/Test/tile_3_6.bin"]
+    assert sorted(Region(first).parts) == [("HGHT", 3, 5), ("HGHT", 3, 6), ("INFO", 0, 0)]
+    assert json.loads(Region(first).read("INFO"))["id"] == before["id"]
+    whole = first.read_bytes()
     land[0, 0] = np.nan
     with pytest.raises(ValueError):
         tileset.write(recipe, {"height": land}, tmp_path)
-    assert [p.name for p in tmp_path.iterdir()] == ["Test"]
+    assert [p.name for p in tmp_path.iterdir()] == ["Test.region"] and first.read_bytes() == whole
 
 
 def test_writing_spares_what_it_did_not_make(tmp_path):
-    (tmp_path / "Test").mkdir()
-    (tmp_path / "Test" / "test_manifest.json").write_text(json.dumps({"name": "Test"}))
     recipe = region()
+    (tmp_path / "Test.region").write_text("something else")
     with pytest.raises(FileExistsError):
         tileset.write(recipe, {"height": np.zeros(recipe.shape, np.float32)}, tmp_path)
-    assert (tmp_path / "Test" / "test_manifest.json").exists()
+    assert (tmp_path / "Test.region").read_text() == "something else"
+
+
+def test_a_region_says_what_it_is(tmp_path):
+    recipe = Recipe("Test", Frame(46.5, 10.5, 46.5), (0, 0), (0, 1), title="Þórshöfn \"T\"", author="Somebody")
+    line = {"paved": True, "points": [[1, 2, 3, 4, 0], [9, 2, 3, 4, 0]]}
+    channels = {"height": np.ones(recipe.shape, np.float32)}
+    made = Region(tileset.write(recipe, channels, tmp_path, [line], preview.small(channels)))
+    info = json.loads(made.read("INFO"))
+    assert (info["title"], info["author"], info["land"]["name"]) == (recipe.title, "Somebody", "Test")
+    assert info["outline"] == list(recipe.outline) and len(info["id"]) == 32
+    assert info["credits"] == [tileset.CREDITS["height"]]
+    assert json.loads(made.read("RIBN")) == {"ribbons": [line]}
+    picture = made.read("PICT")
+    width, height = struct.unpack_from("<HH", picture)
+    assert (width, height) == (256, 128) and len(picture) == 4 + 3 * width * height
+
+
+@pytest.mark.parametrize("packing", [regionfile.PLAIN, regionfile.DEFLATED, regionfile.NUMBERS])
+def test_packing_loses_nothing(packing):
+    for data in b"", np.random.default_rng(1).bytes(4000), (100 * np.sin(np.arange(5000) / 99)).astype("<f4").tobytes():
+        assert regionfile.unpack(regionfile.pack(data, packing), len(data), packing) == data
+
+
+def test_numbers_are_packed_as_the_game_expects():
+    numbers = struct.pack("<4I", 5, 5, 0x01020304, 1)  # Steps: 5, 0, 0x010202FF, 0xFEFDFCFD
+    assert zlib.decompress(regionfile.pack(numbers, regionfile.NUMBERS)).hex(" ", 4) == "0500fffd 000002fc 000002fd 000001fe"
+
+
+def test_damage_is_noticed(tmp_path):
+    file = tileset.write(region(), {"height": np.ones(region().shape, np.float32)}, tmp_path)
+    whole = bytearray(file.read_bytes())
+    for at, problem in (0, "not a region"), (8, "version"), (60, "list of its parts"), (90, "INFO 0 0"), (len(whole) - 1, "list of its parts"):
+        wrong = whole.copy()
+        wrong[at] ^= 0xFF
+        file.write_bytes(wrong)
+        with pytest.raises(ValueError, match=problem):
+            Region(file).check()
+    file.write_bytes(whole[:-500])
+    with pytest.raises(ValueError):
+        Region(file)
+
+
+def test_older_tiles_become_a_region(tmp_path):
+    recipe = region(rows=(2, 2))
+    land = np.random.default_rng(2).random(recipe.shape, np.float32)
+    land = (np.round(land * tileset.STEPS) / tileset.STEPS).astype("<f4")
+    old = tmp_path / "Test"
+    (old / "tiles").mkdir(parents=True)
+    for col in 0, 1:
+        (old / "tiles" / f"tile_2_{col}.bin").write_bytes(land[:, col * RESOLUTION:][:, :RESOLUTION + 1].tobytes())
+    line = {"paved": False, "points": []}
+    (old / "test_manifest.json").write_text(json.dumps({
+        "name": "Test", "tileBoundsUpperLeft": {"row": 2, "col": 0}, "tileBoundsLowerRight": {"row": 2, "col": 1},
+        "tileDirectory": "./tiles", "channels": ["height"], "ribbons": [line]}))
+    file = pipeline.convert(recipe, old, tmp_path)
+    again = tileset.Tileset(file)
+    assert np.array_equal(tileset.read(again, "height")[0], land) and again.ribbons == [line]
+    with pytest.raises(ValueError, match="recipe"):
+        pipeline.convert(region(), old, tmp_path)

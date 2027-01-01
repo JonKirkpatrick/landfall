@@ -1,12 +1,16 @@
-"""Tiles on disk, laid out as the game reads them."""
+"""The land as the game reads it: cut into tiles, and packed into a region file."""
 
+import datetime
 import json
-import shutil
+import os
+import struct
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
-from . import roads
+from . import regionfile, roads
 from .recipe import APRON, RESOLUTION, SEA
 from .water import NONE
 
@@ -22,76 +26,81 @@ CREDITS = {
     "water": "Depth of the sea from NOAA National Centers for Environmental Information, whose mosaic includes "
               "the GEBCO grid",
 }
-STEPS = 256       # In a metre of height. What is finer means nothing, and takes twice the space in git
-PREFIX = {"height": "tile", "roads": "road", "water": "water", "cover": "cover"}
+STEPS = 256       # In a metre of height. What is finer means nothing, and takes more space
+PREFIX = {"height": "tile", "roads": "road", "water": "water", "cover": "cover"}  # Of the files before there were regions
+PART = {"height": ("HGHT", regionfile.NUMBERS), "roads": ("ROAD", regionfile.DEFLATED),
+        "water": ("WATR", regionfile.DEFLATED), "cover": ("COVR", regionfile.DEFLATED)}
 NOTHING = {"water": NONE, "cover": 0}  # What a tile holds everywhere if it is left out
 
 
-def manifest_path(folder, name=None):
-    if name:
-        return folder / f"{name.lower()}_manifest.json"
-    found = sorted(Path(folder).glob("*_manifest.json"))
-    if len(found) != 1:
-        raise FileNotFoundError(f"There should be one *_manifest.json in {folder}, not {len(found)}")
-    return found[0]
+def path_of(out, name):
+    return Path(out) / (name + regionfile.SUFFIX)
 
 
-def as_text(manifest):
-    """One line for each ribbon, or there would be one for every number."""
-    listed = manifest.get("ribbons")
-    text = json.dumps({**manifest, "ribbons": []} if listed else manifest, indent=4, ensure_ascii=False) + "\n"
-    if not listed:
-        return text
-    lines = ",\n".join("        " + json.dumps(r, separators=(",", ":")) for r in listed)
-    return text.replace('"ribbons": []', f'"ribbons": [\n{lines}\n    ]', 1)
+def write(recipe, channels, out, ribbons=(), picture=None):
+    """Writes the whole region or nothing, and leaves nothing else behind.
 
+    `picture` is red, green and blue for every pixel, from above."""
+    target, old = path_of(out, recipe.name), None
+    if target.exists():
+        old = made_before(target)
+        if old is None:
+            raise FileExistsError(f"{target} was not made by {MAKER}, so it stays")
+    ready = {}
+    for channel, field in channels.items():
+        fine, kind, values = layout(channel)
+        expected = tuple((n - APRON) * fine + APRON for n in recipe.shape) + values
+        if field.shape != expected or not np.isfinite(field).all():
+            raise ValueError(f"Something is wrong with the {channel}")
+        if kind == "<f4":
+            field = np.round(field * STEPS) / STEPS
+        ready[channel] = field.astype(kind)
 
-def write(recipe, channels, out, **more):
-    """Writes the whole set or nothing, and leaves nothing else behind. `more` goes into the manifest."""
-    target = Path(out) / recipe.name
-    if target.exists() and not is_ours(target):
-        raise FileExistsError(f"{target} was not made by {MAKER}, so it stays")
-    partial = Path(out) / f".{recipe.name}.partial"
-    if partial.exists():
-        shutil.rmtree(partial)
-    tiles = partial / "tiles" / recipe.name
-    tiles.mkdir(parents=True)
-    try:
-        for channel, field in channels.items():
-            fine, kind, values = layout(channel)
-            expected = tuple((n - APRON) * fine + APRON for n in recipe.shape) + values
-            if field.shape != expected or not np.isfinite(field).all():
-                raise ValueError(f"Something is wrong with the {channel}")
-            if kind == "<f4":
-                field = np.round(field * STEPS) / STEPS
-            field = field.astype(kind)
-            step, side = RESOLUTION * fine, RESOLUTION * fine + APRON
-            for r, row in enumerate(range(recipe.rows[0], recipe.rows[1] + 1)):
-                for c, col in enumerate(range(recipe.cols[0], recipe.cols[1] + 1)):
-                    y, x = r * step, c * step
-                    if channel in NOTHING and field[y:y + side, x:x + side].max() <= max(NOTHING[channel], SEA):
-                        continue  # The game knows of the sea
-                    (tiles / f"{PREFIX[channel]}_{row}_{col}.bin").write_bytes(field[y:y + side, x:x + side].tobytes())
-        lat, lon = recipe.frame.to_degrees(*recipe.corner)
-        manifest = {
-            "schemaVersion": 2,
+    lat, lon = recipe.frame.to_degrees(*recipe.corner)
+    info = {
+        "id": old["id"] if old else uuid.uuid4().hex,  # Made again, it is still the same region
+        "title": recipe.title or recipe.name,
+        "author": recipe.author,
+        "made": datetime.date.today().isoformat(),
+        "outline": recipe.outline,
+        "credits": [CREDITS[channel] for channel in channels if channel in CREDITS],
+        "land": {
             "name": recipe.name,
             "worldOriginLatLon": [round(lat, 6), round(lon, 6)],
             "tileBoundsUpperLeft": {"row": recipe.rows[0], "col": recipe.cols[0]},
             "tileBoundsLowerRight": {"row": recipe.rows[1], "col": recipe.cols[1]},
-            "tileDirectory": f"./tiles/{recipe.name}",
             "channels": list(channels),
             "madeBy": MAKER,
-            **more,
-            "credits": [CREDITS[channel] for channel in channels if channel in CREDITS],
-        }
-        manifest_path(partial, recipe.name).write_text(as_text(manifest))
-    except BaseException:
-        shutil.rmtree(partial)
-        raise
-    if target.exists():
-        shutil.rmtree(target)
-    partial.rename(target)
+        },
+    }
+
+    def packed(place):
+        """The tiles of all channels at one place."""
+        row, col = place
+        made = []
+        for channel, field in ready.items():
+            fine = layout(channel)[0]
+            step, side = RESOLUTION * fine, RESOLUTION * fine + APRON
+            y, x = (row - recipe.rows[0]) * step, (col - recipe.cols[0]) * step
+            tile = field[y:y + side, x:x + side]
+            if channel in NOTHING and tile.max() <= max(NOTHING[channel], SEA):
+                continue  # The game knows of the sea
+            part, packing = PART[channel]
+            data = tile.tobytes()
+            made.append((part, regionfile.pack(data, packing), len(data), packing, row, col))
+        return made
+
+    places = [(row, col) for row in range(recipe.rows[0], recipe.rows[1] + 1) for col in range(recipe.cols[0], recipe.cols[1] + 1)]
+    with regionfile.Writer(target) as region, ThreadPoolExecutor(max((os.cpu_count() or 2) // 2, 1)) as pool:
+        region.add("INFO", json.dumps(info, indent=2, ensure_ascii=False).encode())
+        if ribbons:
+            region.add("RIBN", json.dumps({"ribbons": ribbons}, separators=(",", ":")).encode())
+        if picture is not None:
+            height, width, _ = picture.shape
+            region.add("PICT", struct.pack("<HH", width, height) + picture.astype(np.uint8).tobytes())
+        for some in pool.map(packed, places):
+            for part in some:
+                region.add_packed(*part)
     return target
 
 
@@ -100,19 +109,49 @@ def layout(channel):
     return {"roads": (roads.FINENESS, "u1", (2,)), "cover": (1, "u1", ())}.get(channel, (1, "<f4", ()))
 
 
-def is_ours(folder):
+def made_before(path):
+    """What a region says about itself, if Landfall has made it."""
     try:
-        return json.loads(manifest_path(folder).read_text()).get("madeBy") == MAKER
-    except (OSError, ValueError):
-        return False
+        info = json.loads(regionfile.Region(path).read("INFO") or b"")
+        return info if info["land"]["madeBy"] == MAKER and info["id"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
-def read(manifest_file, channel):
+class Tileset:
+    """Land that is there: a region file, or the manifest and the folder of tiles that Landfall made before."""
+
+    def __init__(self, path):
+        path = Path(path)
+        if path.is_dir():
+            found = sorted(path.glob("*_manifest.json"))
+            if len(found) != 1:
+                raise FileNotFoundError(f"There should be one *_manifest.json in {path}, not {len(found)}")
+            path = found[0]
+        self.path = path
+        self.region = regionfile.Region(path) if path.suffix == regionfile.SUFFIX else None
+        if self.region:
+            self.land = json.loads(self.region.read("INFO"))["land"]
+            self.ribbons = json.loads(self.region.read("RIBN") or "{}").get("ribbons", [])
+        else:
+            self.land = json.loads(path.read_text(encoding="utf-8"))
+            self.ribbons = self.land.get("ribbons", [])
+        self.channels = self.land["channels"]
+
+    def tile(self, channel, row, col):
+        """Its bytes, or None."""
+        if self.region:
+            return self.region.read(PART[channel][0], row, col)
+        try:
+            return (self.path.parent / self.land["tileDirectory"] / f"{PREFIX[channel]}_{row}_{col}.bin").read_bytes()
+        except FileNotFoundError:
+            return None
+
+
+def read(tiles, channel):
     """A channel as one array again, and the largest difference where two tiles repeat the same texels."""
-    manifest_file = Path(manifest_file)
-    manifest = json.loads(manifest_file.read_text())
-    first, last = manifest["tileBoundsUpperLeft"], manifest["tileBoundsLowerRight"]
-    folder = manifest_file.parent / manifest["tileDirectory"]
+    tiles = tiles if isinstance(tiles, Tileset) else Tileset(tiles)
+    first, last = tiles.land["tileBoundsUpperLeft"], tiles.land["tileBoundsLowerRight"]
     rows, cols = (last[k] - first[k] + 1 for k in ("row", "col"))
     fine, kind, values = layout(channel)
     step, side = RESOLUTION * fine, RESOLUTION * fine + APRON
@@ -120,10 +159,13 @@ def read(manifest_file, channel):
     seam = 0.0
     for r in range(rows):
         for c in range(cols):
-            path = folder / f"{PREFIX[channel]}_{first['row'] + r}_{first['col'] + c}.bin"
-            tile = np.fromfile(path, kind) if channel not in NOTHING or path.exists() else np.full(side * side, NOTHING[channel], kind)
+            row, col = first["row"] + r, first["col"] + c
+            data = tiles.tile(channel, row, col)
+            if data is None and channel not in NOTHING:
+                raise FileNotFoundError(f"{tiles.path} has no {channel} for the tile {row} {col}")
+            tile = np.full(side * side, NOTHING[channel], kind) if data is None else np.frombuffer(data, kind)
             if tile.size != field[:side, :side].size:
-                raise ValueError(f"{path} has {tile.size} values instead of {field[:side, :side].size}")
+                raise ValueError(f"{tiles.path}: the {channel} of the tile {row} {col} has {tile.size} values instead of {field[:side, :side].size}")
             tile = tile.reshape(side, side, *values)
             y, x = r * step, c * step
             if r and channel not in NOTHING:  # Tiles without any are left out

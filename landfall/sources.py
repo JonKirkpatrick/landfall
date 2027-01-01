@@ -178,7 +178,7 @@ def fetch_osm(recipe, cache, say=nothing, progress=nothing, wanted=WANTED, prefi
     if side > LARGEST_FOR_OVERPASS:
         raise ValueError(f"The region is {side:.0f} km long. Above {LARGEST_FOR_OVERPASS} km, download an extract from "
                          f"https://download.geofabrik.de, put it in {path.parent} as <name>.osm.pbf, and add "
-                         'osm = "<name>" under [roads] in the region file.')
+                         'osm = "<name>" under [roads] in the recipe.')
     say(f"Asking OpenStreetMap for {what}")
     edges = ",".join(map(str, box(recipe, AROUND)))
     query = f"[out:xml][timeout:{OVERPASS_SECONDS}][bbox:{edges}];({wanted});(._;>;);out;"
